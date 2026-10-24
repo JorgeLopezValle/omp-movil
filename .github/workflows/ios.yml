@@ -1,0 +1,29 @@
+name: ios
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generar proyecto
+        run: brew install xcodegen && cd ios && xcodegen
+      - name: Compilar sin firmar
+        working-directory: ios
+        run: |
+          xcodebuild -project OmpMovil.xcodeproj -scheme OmpMovil -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Empaquetar IPA
+        working-directory: ios
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/OmpMovil.app Payload/
+          zip -qr OmpMovil.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OmpMovil
+          path: ios/OmpMovil.ipa

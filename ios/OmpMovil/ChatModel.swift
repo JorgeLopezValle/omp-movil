@@ -1,0 +1,288 @@
+import Foundation
+import Observation
+
+struct Block {
+    enum Kind { case text, thinking, tool, image }
+    var kind: Kind
+    var text = ""          // texto, razonamiento, JSON parcial de la herramienta o base64 de la imagen
+    var toolId: String?
+    var name: String?
+    var args: JSON?
+    var intent: String?
+}
+
+struct Msg: Identifiable {
+    let id: String         // rol-timestamp: igual en el historial y en los eventos en vivo
+    let ts: Double
+    var role: String
+    var blocks: [Block]
+    var error: String?
+}
+
+struct ToolState {
+    var output = ""
+    var isError = false
+    var running = false
+}
+
+struct ModelInfo: Identifiable, Hashable {
+    let provider: String
+    let id: String
+    let name: String
+}
+
+let thinkingLevels = ["off", "minimal", "low", "medium", "high", "xhigh"]
+
+@MainActor @Observable
+final class ChatModel {
+    let api: API
+    let sessionId: String  // id con el que la pasarela conoce el proceso, aunque omp bifurque el fichero
+    private var forkWarned = false
+    var messages: [Msg] = []
+    var tools: [String: ToolState] = [:]
+    var busy = false
+    var connected = false
+    var model = ModelInfo(provider: "", id: "", name: "")
+    var thinking = ""
+    var queued: [String] = []
+    var dialog: JSON?
+    var notice: String?
+    var hiddenCount = 0
+    private var liveKeys: [String: String] = [:]   // messageId del stream -> Msg.id
+    private var stream: Task<Void, Never>?
+
+    init(api: API, sessionId: String) {
+        self.api = api
+        self.sessionId = sessionId
+    }
+
+    // MARK: conexión
+
+    func start() {
+        guard stream == nil else { return }
+        stream = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                do {
+                    for try await f in self.api.events(self.sessionId) { self.handle(f) }
+                } catch {}
+                self.connected = false
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    func stop() {
+        stream?.cancel()
+        stream = nil
+        connected = false
+    }
+
+    func reload() async {
+        do {
+            let d = try await api.rpc(sessionId, ["type": "get_messages", "tail": 200])
+            let list = d["messages"]?.arrayValue ?? []
+            var msgs: [Msg] = []
+            var tl = tools.filter { $0.value.running }
+            for m in list { ingest(m, into: &msgs, tools: &tl) }
+            let known = Set(msgs.map(\.id))
+            let lastTs = msgs.last?.ts ?? 0
+            msgs += messages.filter { !known.contains($0.id) && $0.ts > lastTs }  // llegados durante la carga
+            hiddenCount = max(0, (d["total"]?.intValue ?? list.count) - list.count)
+            messages = msgs
+            tools = tl
+            await refreshState()
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    func refreshState() async {
+        guard let s = try? await api.rpc(sessionId, ["type": "get_state"]) else { return }
+        if let m = s["model"] {
+            model = ModelInfo(provider: m["provider"]?.stringValue ?? "", id: m["id"]?.stringValue ?? "",
+                              name: m["name"]?.stringValue ?? m["id"]?.stringValue ?? "")
+        }
+        thinking = s["thinkingLevel"]?.stringValue ?? ""
+        busy = (s["isStreaming"]?.boolValue ?? false) || (s["isCompacting"]?.boolValue ?? false)
+        if let q = s["queuedMessages"] { queued = queueTexts(q) }
+        if let sid = s["sessionId"]?.stringValue, sid != sessionId, !forkWarned {
+            forkWarned = true
+            notice = "Estaba abierta en el PC: omp sigue en una copia nueva de la conversación."
+        }
+    }
+
+    // MARK: eventos
+
+    func handle(_ f: JSON) {
+        switch f["type"]?.stringValue {
+        case "gateway_hello":
+            connected = true
+            busy = f["busy"]?.boolValue ?? false
+            Task { await reload() }
+        case "gateway_exit":
+            connected = false
+        case "message_start", "message_end":
+            guard let m = f["message"] else { return }
+            var msgs = messages
+            var tl = tools
+            let id = ingest(m, into: &msgs, tools: &tl)
+            if let mid = f["messageId"]?.stringValue, let id { liveKeys[mid] = id }
+            messages = msgs
+            tools = tl
+        case "message_update":
+            applyDelta(f)
+        case "tool_execution_start":
+            if let id = f["toolCallId"]?.stringValue { tools[id] = ToolState(running: true) }
+        case "tool_execution_update":
+            if let id = f["toolCallId"]?.stringValue {
+                tools[id, default: ToolState(running: true)].output = textOf(f["partialResult"]?["content"])
+            }
+        case "tool_execution_end":
+            if let id = f["toolCallId"]?.stringValue {
+                tools[id] = ToolState(output: textOf(f["result"]?["content"]), isError: f["isError"]?.boolValue ?? false)
+            }
+        case "agent_start":
+            busy = true
+        case "session_settled":
+            busy = false
+            Task { await refreshState() }
+        case "queue_update":
+            queued = queueTexts(f)
+        case "model_changed", "thinking_level_changed":
+            Task { await refreshState() }
+        case "extension_ui_request":
+            switch f["method"]?.stringValue {
+            case "select", "confirm", "input", "editor", "ask": dialog = f
+            case "cancel": if dialog?["id"] == f["targetId"] { dialog = nil }
+            case "notify": notice = f["message"]?.stringValue
+            default: break
+            }
+        case "notice":
+            if ["warning", "error"].contains(f["level"]?.stringValue ?? "") { notice = f["message"]?.stringValue }
+        default:
+            break
+        }
+    }
+
+    /// Añade o sustituye un AgentMessage; los toolResult van al estado de su herramienta.
+    @discardableResult
+    private func ingest(_ m: JSON, into msgs: inout [Msg], tools tl: inout [String: ToolState]) -> String? {
+        let role = m["role"]?.stringValue ?? "?"
+        let ts = m["timestamp"]?.doubleValue ?? Date().timeIntervalSince1970 * 1000
+        if role == "toolResult" {
+            if let id = m["toolCallId"]?.stringValue {
+                tl[id] = ToolState(output: textOf(m["content"]), isError: m["isError"]?.boolValue ?? false)
+            }
+            return nil
+        }
+        var blocks = Self.blocks(m["content"])
+        if role != "user" && role != "assistant" {
+            // compactaciones, resúmenes de rama, mensajes de extensiones…
+            let t = textOf(m["content"]).isEmpty ? (m["summary"]?.stringValue ?? "") : textOf(m["content"])
+            guard !t.isEmpty else { return nil }
+            blocks = [Block(kind: .text, text: t)]
+        }
+        let id = "\(role)-\(Int(ts))"
+        let err = m["stopReason"]?.stringValue == "aborted" ? "Interrumpido" : m["errorMessage"]?.stringValue
+        let msg = Msg(id: id, ts: ts, role: role, blocks: blocks, error: err)
+        if let i = msgs.lastIndex(where: { $0.id == id }) { msgs[i] = msg } else { msgs.append(msg) }
+        return id
+    }
+
+    static func blocks(_ content: JSON?) -> [Block] {
+        if let s = content?.stringValue { return [Block(kind: .text, text: s)] }
+        return (content?.arrayValue ?? []).compactMap { c -> Block? in
+            switch c["type"]?.stringValue {
+            case "text": return Block(kind: .text, text: c["text"]?.stringValue ?? "")
+            case "thinking": return Block(kind: .thinking, text: c["thinking"]?.stringValue ?? "")
+            case "image": return Block(kind: .image, text: c["data"]?.stringValue ?? "")
+            case "toolCall":
+                return Block(kind: .tool, toolId: c["id"]?.stringValue, name: c["name"]?.stringValue, args: c["arguments"],
+                             intent: c["intent"]?.stringValue ?? c["arguments"]?["i"]?.stringValue)
+            default: return nil
+            }
+        }
+    }
+
+    private func applyDelta(_ f: JSON) {
+        // shortcut: si nos conectamos a mitad de un mensaje no vemos su texto hasta message_end; bastaría con pedir get_state/get_messages
+        guard let mid = f["messageId"]?.stringValue, let key = liveKeys[mid],
+              let i = messages.lastIndex(where: { $0.id == key }),
+              let ev = f["assistantMessageEvent"], let ci = ev["contentIndex"]?.intValue, let type = ev["type"]?.stringValue
+        else { return }
+        var m = messages[i]
+        let kind: Block.Kind = type.hasPrefix("text") ? .text : type.hasPrefix("thinking") ? .thinking : .tool
+        while m.blocks.count <= ci { m.blocks.append(Block(kind: kind)) }
+        switch type {
+        case "text_start", "thinking_start", "toolcall_start":
+            m.blocks[ci].kind = kind
+            m.blocks[ci].text = ""  // message_start ya puede traer el texto; los deltas lo rehacen
+        case "text_delta", "thinking_delta", "toolcall_delta":
+            m.blocks[ci].text += ev["delta"]?.stringValue ?? ""
+        case "text_end", "thinking_end":
+            if let c = ev["content"]?.stringValue { m.blocks[ci].text = c }
+        case "toolcall_end":
+            if let tc = ev["toolCall"] { m.blocks[ci] = Self.blocks(.array([tc])).first ?? m.blocks[ci] }
+        default:
+            return
+        }
+        messages[i] = m
+    }
+
+    private func queueTexts(_ q: JSON) -> [String] {
+        ((q["steering"]?.arrayValue ?? []) + (q["followUp"]?.arrayValue ?? [])).map { $0.stringValue ?? textOf($0["content"]) }
+    }
+
+    // MARK: acciones
+
+    /// Envía un mensaje; si omp está trabajando lo mete como corrección (steer).
+    func send(_ text: String, images: [Data]) async {
+        var cmd: [String: JSON] = ["type": "prompt", "message": .string(text)]
+        if !images.isEmpty {
+            cmd["images"] = .array(images.map { data -> JSON in
+                ["type": "image", "mimeType": "image/jpeg", "data": .string(data.base64EncodedString())]
+            })
+        }
+        if busy { cmd["streamingBehavior"] = "steer" }
+        await run(.object(cmd))
+    }
+
+    /// Para el turno y devuelve el texto que estaba en cola para volver a editarlo.
+    func abort() async -> String {
+        guard let d = try? await api.rpc(sessionId, ["type": "abort_and_restore_queue"]) else { return "" }
+        queued = []
+        return queueTexts(d).joined(separator: "\n\n")
+    }
+
+    func setModel(_ m: ModelInfo) async {
+        await run(["type": "set_model", "provider": .string(m.provider), "modelId": .string(m.id)])
+    }
+
+    func setThinking(_ level: String) async {
+        await run(["type": "set_thinking_level", "level": .string(level)])
+    }
+
+    func compact() async { await run(["type": "compact"]) }
+
+    func models() async -> [ModelInfo] {
+        let d = try? await api.rpc(sessionId, ["type": "get_available_models"])
+        return (d?["models"]?.arrayValue ?? []).map {
+            ModelInfo(provider: $0["provider"]?.stringValue ?? "", id: $0["id"]?.stringValue ?? "",
+                      name: $0["name"]?.stringValue ?? $0["id"]?.stringValue ?? "")
+        }
+    }
+
+    func respond(_ fields: [String: JSON]) async {
+        guard let id = dialog?["id"] else { return }
+        dialog = nil
+        var body = fields
+        body["type"] = "extension_ui_response"
+        body["id"] = id
+        await run(.object(body))
+    }
+
+    private func run(_ cmd: JSON) async {
+        do { try await api.rpc(sessionId, cmd) } catch { notice = error.localizedDescription }
+    }
+}
