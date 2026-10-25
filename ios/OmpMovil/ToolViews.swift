@@ -88,6 +88,7 @@ struct ToolGroupView: View {
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(running ? Color.omp.acento.opacity(0.3) : Color.omp.separador.opacity(0.55))
+                .allowsHitTesting(false)
         }
     }
 
@@ -207,11 +208,16 @@ private struct ToolTextPreview: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.omp.codigoFondo, in: RoundedRectangle(cornerRadius: 12))
             if lines.count > 12 {
-                Button("Ver todo (\(lines.count) líneas)") { showFull = true }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.omp.acento)
-                    .accessibilityLabel("Ver todos los \(title.lowercased()), \(lines.count) líneas")
-                    .accessibilityIdentifier("tool-show-full-\(title.lowercased())")
+                Button { showFull = true } label: {
+                    Text("Ver todo (\(lines.count) líneas)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.omp.acento)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Ver salida completa de \(title.lowercased()), \(lines.count) líneas")
+                .accessibilityIdentifier("tool-show-full-\(title.lowercased())")
             }
         }
         .fullScreenCover(isPresented: $showFull) {

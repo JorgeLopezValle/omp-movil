@@ -147,8 +147,8 @@ struct ChatScreen: View {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 24))
                 .foregroundStyle(Color.omp.acento)
-                .frame(width: 44, height: 44)
         }
+        .buttonStyle(.borderless)
         .accessibilityLabel("Opciones de la conversación")
         .accessibilityIdentifier("chat-menu")
     }

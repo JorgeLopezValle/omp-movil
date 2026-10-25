@@ -158,6 +158,7 @@ struct DialogSheet: View {
     @State private var picked: [String: Set<String>] = [:]
     @State private var custom: [String: String] = [:]
     @State private var initialized = false
+    @FocusState private var focusedQuestion: String?
 
     private var method: String { req["method"]?.stringValue ?? "" }
     private var questions: [AskQuestion] { (req["questions"]?.arrayValue ?? []).map(AskQuestion.init) }
@@ -177,6 +178,7 @@ struct DialogSheet: View {
                 VStack(spacing: 0) {
                     if method == "ask" {
                         questionProgress { id in
+                            focusedQuestion = nil
                             withAnimation { proxy.scrollTo(id, anchor: .top) }
                         }
                     }
@@ -402,6 +404,7 @@ struct DialogSheet: View {
                     .accessibilityHidden(true)
                 TextField("Otra respuesta", text: customBinding(question), axis: .vertical)
                     .lineLimit(1...6)
+                    .focused($focusedQuestion, equals: question.id)
                     .accessibilityLabel("Otra respuesta: \(question.question)")
                     .accessibilityIdentifier("ask-custom-\(question.id)")
             }
@@ -461,7 +464,7 @@ struct DialogSheet: View {
             .contentShape(RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .combine)
         .accessibilityLabel([label, detail, question.recommended == index ? "Recomendada" : nil].compactMap { $0 }.joined(separator: ". "))
         .accessibilityValue(selected ? "Seleccionada" : "No seleccionada")
         .accessibilityHint(question.multi ? "Permite seleccionar varias opciones" : "Selecciona una sola opción")
