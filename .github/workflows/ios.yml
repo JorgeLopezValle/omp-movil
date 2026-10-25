@@ -11,6 +11,30 @@ jobs:
       - uses: actions/checkout@v4
       - name: Generar proyecto
         run: brew install xcodegen && cd ios && xcodegen
+      - name: Comprobar interfaz en iPhone simulado
+        working-directory: ios
+        run: |
+          python3 Smoke/fixture_server.py &
+          FIXTURE_PID=$!
+          trap 'kill "$FIXTURE_PID"' EXIT
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone 16")))')
+          xcodebuild -project OmpMovil.xcodeproj -scheme OmpMovil -configuration Debug \
+            -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath smoke-build \
+            -resultBundlePath Smoke.xcresult -parallel-testing-enabled NO test
+      - name: Exportar capturas
+        if: always()
+        working-directory: ios
+        run: |
+          if [ -d Smoke.xcresult ]; then
+            xcrun xcresulttool export attachments --path Smoke.xcresult --output-path screenshots
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Pantallas-iOS
+          path: |
+            ios/screenshots
+            ios/Smoke.xcresult
       - name: Compilar sin firmar
         working-directory: ios
         run: |

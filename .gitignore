@@ -3,3 +3,8 @@ ios/build/
 ios/*.xcodeproj/
 ios/OmpMovil/Info.plist
 __pycache__/
+ios/smoke-build/
+ios/*.xcresult/
+ios/screenshots/
+ios/Payload/
+ios/*.ipa
