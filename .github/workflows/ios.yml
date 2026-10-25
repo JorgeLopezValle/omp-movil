@@ -32,9 +32,7 @@ jobs:
         if: always()
         with:
           name: Pantallas-iOS
-          path: |
-            ios/screenshots
-            ios/Smoke.xcresult
+          path: ios/screenshots
       - name: Compilar sin firmar
         working-directory: ios
         run: |
