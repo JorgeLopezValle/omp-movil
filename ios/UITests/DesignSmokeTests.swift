@@ -130,6 +130,7 @@ final class DesignSmokeTests: XCTestCase {
         let cancel = app.buttons["Cancelar"]
         if cancel.exists { cancel.tap() } else { app.buttons["Listo"].tap() }
         openChat()
+        // shortcut: XCTest/iOS 18.5 no resuelve el hit point AX de Menu; revisar con un SDK nuevo.
         app.buttons["chat-menu"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         shot("05-menu-chat")
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Modelo'")).firstMatch.tap()
