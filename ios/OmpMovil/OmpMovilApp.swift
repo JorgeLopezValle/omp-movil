@@ -340,6 +340,7 @@ struct SessionListView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showSettings = true } label: {
                         Image(systemName: "gearshape").frame(width: 44, height: 44)
+                            .foregroundStyle(Color.omp.acento)
                     }
                     .accessibilityLabel("Ajustes")
                     .accessibilityIdentifier("sessions.settings")
@@ -347,6 +348,7 @@ struct SessionListView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showNew = true } label: {
                         Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
+                            .foregroundStyle(Color.omp.acento)
                     }
                     .disabled(error != nil)
                     .accessibilityLabel("Nueva conversación")
@@ -358,6 +360,7 @@ struct SessionListView: View {
                     SettingsView().toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("Listo") { showSettings = false }
+                                .foregroundStyle(Color.omp.acentoTexto)
                                 .frame(minHeight: 44)
                                 .accessibilityIdentifier("settings.done")
                         }
@@ -685,6 +688,7 @@ struct NewSessionView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancelar") { dismiss() }.frame(minHeight: 44)
+                        .foregroundStyle(Color.omp.acentoTexto)
                         .disabled(creating)
                         .accessibilityIdentifier("newSession.cancel")
                 }

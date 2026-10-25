@@ -67,8 +67,10 @@ final class DesignSmokeTests: XCTestCase {
         failed.tap()
         let all = app.buttons["tool-show-full-salida"]
         reveal(all)
-        all.tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'ÚLTIMA LÍNEA DE LA SALIDA'")).firstMatch.waitForExistence(timeout: 5))
+        all.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["full-output-close"].waitForExistence(timeout: 5))
+        let output = app.descendants(matching: .any)["full-output-text"]
+        XCTAssertTrue(output.label.contains("ÚLTIMA LÍNEA DE LA SALIDA"))
         shot("salida-completa")
         app.buttons["Cerrar"].tap()
         let group = app.buttons["tools-group-one"]
@@ -128,7 +130,7 @@ final class DesignSmokeTests: XCTestCase {
         let cancel = app.buttons["Cancelar"]
         if cancel.exists { cancel.tap() } else { app.buttons["Listo"].tap() }
         openChat()
-        app.buttons["chat-menu"].tap()
+        app.buttons["chat-menu"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         shot("05-menu-chat")
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Modelo'")).firstMatch.tap()
         XCTAssertTrue(app.textFields["model-search"].waitForExistence(timeout: 10))

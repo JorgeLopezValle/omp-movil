@@ -68,6 +68,7 @@ struct ModelPicker: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Listo") { dismiss() }
+                        .foregroundStyle(Color.omp.acentoTexto)
                         .accessibilityIdentifier("model-done")
                 }
             }
@@ -199,6 +200,7 @@ struct DialogSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancelar") { Task { await model.respond(["cancelled": true]) } }
+                        .foregroundStyle(Color.omp.acentoTexto)
                         .accessibilityIdentifier("dialog-cancel")
                 }
                 if method == "ask" {
@@ -215,6 +217,7 @@ struct DialogSheet: View {
                 if ["input", "editor", "ask"].contains(method) {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Enviar") { submit() }
+                            .foregroundStyle(Color.omp.acentoTexto)
                             .fontWeight(.semibold)
                             .disabled(!canSubmit)
                             .accessibilityIdentifier(method == "ask" ? "ask-submit-toolbar" : "dialog-submit-toolbar")
