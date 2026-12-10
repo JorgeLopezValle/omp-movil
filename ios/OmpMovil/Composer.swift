@@ -60,9 +60,10 @@ struct Composer<Extra: View>: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
-            .glassEffect(.regular.tint(Color.omp.compositor.opacity(0.9)),
+            .glassEffect(.regular.tint(Color.omp.compositor.opacity(0.3)),
                          in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Color.omp.compositorBorde))
+            .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Color.omp.compositorBorde.opacity(0.7), lineWidth: 0.5))
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
@@ -96,7 +97,7 @@ struct Composer<Extra: View>: View {
             CIcon(.plus, size: 20)
                 .foregroundStyle(Color.omp.texto)
                 .frame(width: 36, height: 36)
-                .background(Color.omp.pestanaSel, in: Circle())
+                .background(Color.omp.texto.opacity(0.07), in: Circle())
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
@@ -118,12 +119,12 @@ struct Composer<Extra: View>: View {
             // Code oficial: micro en círculo gris y enviar apagado hasta que haya texto.
             HStack(spacing: 0) {
                 circleButton(icon: dictation.listening ? .stopFill : .mic,
-                             fill: dictation.listening ? Color.omp.marca : Color.omp.pestanaSel,
+                             fill: dictation.listening ? Color.omp.marca : Color.omp.texto.opacity(0.07),
                              glyph: dictation.listening ? .white : Color.omp.texto,
                              label: dictation.listening ? "Dejar de escuchar" : "Dictar", id: "chat-mic") {
                     toggleDictation(send: false)
                 }
-                circleButton(icon: .arrowUp, fill: Color.omp.pestanaSel.opacity(0.6), glyph: Color.omp.texto3,
+                circleButton(icon: .arrowUp, fill: Color.omp.texto.opacity(0.05), glyph: Color.omp.texto3,
                              label: "Enviar", id: "chat-send-off") {}
                     .disabled(true)
             }

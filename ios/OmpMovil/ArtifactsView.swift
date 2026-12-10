@@ -107,7 +107,7 @@ struct ArtifactsView: View {
         .padding(.leading, 14)
         .padding(.trailing, query.isEmpty ? 14 : 0)
         .frame(minHeight: 48)
-        .background(Color.omp.superficie, in: Capsule())
+        .glassEffect(.regular, in: .capsule)
     }
 
     private var emptyView: some View {
@@ -149,7 +149,7 @@ struct ArtifactsView: View {
                     .font(.claude(.body).weight(.semibold))
                     .foregroundStyle(Color.omp.sobreAcento)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(Color.omp.acento, in: Capsule())
+                    .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .disabled(loading)
@@ -273,7 +273,7 @@ struct ArtifactDetailView: View {
             }
         }
         .sensoryFeedback(.success, trigger: copied)
-        .safeAreaInset(edge: .bottom) { openButton }
+        .safeAreaBar(edge: .bottom) { openButton }
         .task(id: artifact.id) { await load() }
     }
 

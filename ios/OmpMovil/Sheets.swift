@@ -245,10 +245,10 @@ struct DialogSheet: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+            .safeAreaBar(edge: .bottom, spacing: 0) { footer }
         }
         .tint(Color.omp.texto)
-        .ompSheet()
+        .ompSheet(glass: method == "select" || method == "confirm")
         .presentationDetents(method == "select" || method == "confirm" ? [.medium] : [.large])
         .interactiveDismissDisabled()
         .onAppear(perform: prefill)
@@ -524,7 +524,7 @@ struct DialogSheet: View {
             .font(.claude(size: 17, weight: .semibold))
             .frame(maxWidth: .infinity, minHeight: 52)
             .foregroundStyle(Color.white)
-            .background(Color.omp.marca, in: Capsule())
+            .glassEffect(.regular.tint(Color.omp.marca).interactive(), in: .capsule)
             .contentShape(Capsule())
     }
 

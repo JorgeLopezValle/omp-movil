@@ -35,8 +35,8 @@ struct MenuGlyph: View {
 }
 
 extension Glass {
-    /// Cristal relleno de gris, como los botones redondos de arriba en Claude.
-    static var ompButton: Glass { .regular.tint(Color.omp.pestanaSel.opacity(0.75)).interactive() }
+    /// Cristal claro de los botones flotantes de Claude: sin tinte, refracta lo que pasa por debajo.
+    static var ompButton: Glass { .regular.interactive() }
 }
 
 /// Cabecera gris pequeña de sección («Dispositivos», «Fijadas»…).

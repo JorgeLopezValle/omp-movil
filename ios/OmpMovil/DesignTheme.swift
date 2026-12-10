@@ -96,13 +96,14 @@ extension View {
             .background(Color.omp.fondo.ignoresSafeArea())
     }
 
-    func ompSheet() -> some View {
-        self
+    /// `glass`: hojas medianas sin fondo propio, con el cristal del sistema de iOS 26.
+    @ViewBuilder func ompSheet(glass: Bool = false) -> some View {
+        let base = self
             .font(.claude(.body))
             .foregroundStyle(Color.omp.texto)
             .tint(Color.omp.acento)
-            .presentationBackground(Color.omp.superficie)
             .presentationCornerRadius(28)
             .presentationDragIndicator(.visible)
+        if glass { base } else { base.presentationBackground(Color.omp.superficie) }
     }
 }

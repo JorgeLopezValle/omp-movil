@@ -56,8 +56,8 @@ struct CodeView: View {
         .refreshable { await store.refreshLive() }
         .ompScreen()
         .toolbar(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .top, spacing: 0) { topBar }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .safeAreaBar(edge: .top, spacing: 0) { topBar }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
             Composer(text: $text, images: $images, placeholder: "Nueva sesión", onSend: {
                 let draft = Draft(text: text, images: images)
                 text = ""
@@ -79,6 +79,8 @@ struct CodeView: View {
     // MARK: barra superior
 
     private var topBar: some View {
+        // Un solo contenedor: los dos cristales se funden al acercarse, como en Claude.
+        GlassEffectContainer(spacing: 16) {
         HStack {
             GlassIconButton(icon: .menu, label: "Chats", id: "code.menu") { store.open(.chats) }
             Spacer()
@@ -115,6 +117,7 @@ struct CodeView: View {
             }
             .glassEffect(.ompButton, in: .capsule)
         }
+        }
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 4)
@@ -140,7 +143,7 @@ struct CodeView: View {
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 46)
-        .background(Color.omp.superficie, in: Capsule())
+        .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .onAppear { searchFocused = true }
@@ -521,7 +524,7 @@ struct NewLiveSessionView: View {
                 .padding(.horizontal, 16).padding(.bottom, 16)
             }
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaBar(edge: .bottom) {
                 Button { Task { await start() } } label: {
                     HStack(spacing: 8) {
                         if starting { ProgressView().tint(.omp.sobreAcento) }
@@ -530,7 +533,7 @@ struct NewLiveSessionView: View {
                     .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .foregroundStyle(Color.omp.sobreAcento)
-                    .background(Color.omp.acento, in: Capsule())
+                    .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canStart)

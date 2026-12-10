@@ -126,13 +126,13 @@ struct SettingsView: View {
             .padding(16)
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaBar(edge: .bottom) {
             Button { save() } label: {
                 Text("Guardar y conectar")
                     .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .foregroundStyle(Color.omp.sobreAcento)
-                    .background(Color.omp.acento, in: Capsule())
+                    .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .disabled(!validDraft || testing)

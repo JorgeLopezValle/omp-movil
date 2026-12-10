@@ -87,7 +87,7 @@ struct ChatScreen: View {
             .onChange(of: model.messages.count) { proxy.scrollTo("fondo", anchor: .bottom) }
             .onChange(of: model.messages.last?.blocks.last?.text.count) { proxy.scrollTo("fondo", anchor: .bottom) }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+        .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -237,10 +237,6 @@ struct ChatScreen: View {
                      onStop: { Task { input = await model.abort() } })
             .codeStyle(model.host != nil)
         }
-        .background {
-            LinearGradient(colors: [Color.omp.fondo.opacity(0), Color.omp.fondo], startPoint: .top, endPoint: .center)
-                .ignoresSafeArea(edges: .bottom)
-        }
     }
 
     @ViewBuilder private var queueView: some View {
@@ -262,7 +258,7 @@ struct ChatScreen: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.omp.superficie, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .glassEffect(.regular, in: .rect(cornerRadius: 18))
             .padding(.horizontal, 16)
             .accessibilityIdentifier("chat-queue")
         }
@@ -302,7 +298,7 @@ struct ChatScreen: View {
         .foregroundStyle(Color.omp.texto2)
         .padding(.horizontal, 14)
         .frame(height: 40)
-        .background(Color.omp.superficie, in: Capsule())
+        .glassEffect(.regular.interactive(), in: .capsule)
         .contentShape(Capsule())
     }
 

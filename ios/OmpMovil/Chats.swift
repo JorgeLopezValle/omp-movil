@@ -12,14 +12,6 @@ private extension View {
             Text(message.wrappedValue ?? "")
         }
     }
-
-    /// Degradado bajo el compositor para que el texto de la lista no se mezcle con él.
-    func composerFade() -> some View {
-        background {
-            LinearGradient(colors: [Color.omp.fondo.opacity(0), Color.omp.fondo],
-                           startPoint: .top, endPoint: .bottom)
-        }
-    }
 }
 
 private func relativeDate(_ date: Date) -> String {
@@ -50,7 +42,7 @@ private struct ChatsSearchField: View {
         .padding(.leading, 14)
         .padding(.trailing, text.isEmpty ? 14 : 0)
         .frame(minHeight: 44)
-        .background(Color.omp.superficie, in: Capsule())
+        .glassEffect(.regular, in: .capsule)
     }
 }
 
@@ -83,7 +75,7 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ompScreen()
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .safeAreaBar(edge: .bottom, spacing: 0) {
             Composer(text: $text, images: $images, placeholder: "Pregunta a Claude", onSend: { Task { await send() } })
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
@@ -134,7 +126,7 @@ struct HomeView: View {
                             .padding(.horizontal, 16)
                             .frame(minHeight: 44)
                             .contentShape(Capsule())
-                            .background(Color.omp.superficie, in: Capsule())
+                            .glassEffect(.regular.interactive(), in: .capsule)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("home.recent.\(s.id)")
@@ -320,7 +312,7 @@ struct SessionListView: View {
                         .foregroundStyle(Color.omp.sobreAcento)
                         .padding(.horizontal, 24)
                         .frame(minHeight: 48)
-                        .background(Color.omp.acento, in: Capsule())
+                        .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 4)
@@ -365,7 +357,7 @@ struct SessionListView: View {
                 .font(.claude(.body).weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .foregroundStyle(Color.omp.sobreAcento)
-                .background(Color.omp.acento, in: Capsule())
+                .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .disabled(retrying)
@@ -375,7 +367,7 @@ struct SessionListView: View {
                 Text("Ajustes del servidor").font(.claude(.body).weight(.semibold))
                     .foregroundStyle(Color.omp.texto)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(Color.omp.superficie, in: Capsule())
+                    .glassEffect(.regular.interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("sessions.offlineSettings")
@@ -570,7 +562,7 @@ struct ProjectsView: View {
                     .foregroundStyle(Color.omp.sobreAcento)
                     .padding(.horizontal, 24)
                     .frame(minHeight: 48)
-                    .background(Color.omp.acento, in: Capsule())
+                    .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .padding(.top, 4)
@@ -604,7 +596,7 @@ struct ProjectsView: View {
                 .foregroundStyle(Color.omp.sobreAcento)
                 .padding(.horizontal, 24)
                 .frame(minHeight: 48)
-                .background(Color.omp.acento, in: Capsule())
+                .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .disabled(retrying)
@@ -664,11 +656,10 @@ struct ProjectView: View {
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refreshSessions() }
         .ompScreen()
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .safeAreaBar(edge: .bottom, spacing: 0) {
             Composer(text: $text, images: $images, placeholder: "Escribe a Claude…", onSend: { Task { await send() } })
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
-                .composerFade()
         }
         .navigationTitle(name)
         .navigationSubtitle(shortPath(cwd))
@@ -798,7 +789,7 @@ struct NewSessionView: View {
                 .padding(.horizontal, 16).padding(.bottom, 16)
             }
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaBar(edge: .bottom) {
                 Button { Task { await create() } } label: {
                     HStack(spacing: 8) {
                         if creating { ProgressView().tint(.omp.sobreAcento) }
@@ -807,7 +798,7 @@ struct NewSessionView: View {
                     .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .foregroundStyle(Color.omp.sobreAcento)
-                    .background(Color.omp.acento, in: Capsule())
+                    .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
                 }
                 .buttonStyle(.plain)
                 .disabled(creating || trimmed.isEmpty)

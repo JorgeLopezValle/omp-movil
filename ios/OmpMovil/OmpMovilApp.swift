@@ -49,19 +49,18 @@ struct MainView: View {
 
     var body: some View {
         @Bindable var store = store
-        // La barra va debajo, no superpuesta: así el compositor de cada pestaña queda siempre encima de ella.
-        VStack(spacing: 0) {
-            ZStack {
-                ForEach(AppTab.allCases, id: \.self) { tab in
-                    let shown = store.tab == tab
-                    TabStack(tab: tab)
-                        .opacity(shown ? 1 : 0)
-                        .allowsHitTesting(shown)
-                        .accessibilityHidden(!shown)
-                }
+        // La barra flota con safeAreaBar: el compositor de cada pestaña queda encima de ella
+        // y la lista pasa por debajo del cristal.
+        ZStack {
+            ForEach(AppTab.allCases, id: \.self) { tab in
+                let shown = store.tab == tab
+                TabStack(tab: tab)
+                    .opacity(shown ? 1 : 0)
+                    .allowsHitTesting(shown)
+                    .accessibilityHidden(!shown)
             }
-            ClaudeTabBar()
         }
+        .safeAreaBar(edge: .bottom, spacing: 0) { ClaudeTabBar() }
         .overlay {
             if let peek = store.peek {
                 TabPeek(tab: peek)

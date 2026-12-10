@@ -7,6 +7,7 @@ struct ClaudeTabBar: View {
     @Namespace private var pill
     @State private var width: CGFloat = 1
     @State private var keyboard = false
+    @State private var dragging = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -16,6 +17,8 @@ struct ClaudeTabBar: View {
         }
         .padding(6)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max($0, 1) }
+        // Cápsula flotante de cristal como la barra de iOS 26; el contenido pasa por debajo.
+        .glassEffect(.regular.interactive(), in: .capsule)
         .padding(.horizontal, 24)
         .padding(.bottom, 4)
         .simultaneousGesture(swipe)
@@ -35,8 +38,12 @@ struct ClaudeTabBar: View {
             .frame(maxWidth: .infinity, minHeight: 44)
             .background {
                 if selected {
-                    Capsule().fill(Color.omp.pestanaSel)
+                    // Al arrastrar, la cápsula crece y se vuelve una lupa de cristal transparente.
+                    Capsule()
+                        .fill(Color.omp.texto.opacity(dragging ? 0 : 0.09))
+                        .glassEffect(dragging ? .clear.interactive() : .identity, in: .capsule)
                         .frame(width: 68, height: 44)
+                        .scaleEffect(dragging ? 1.2 : 1)
                         .matchedGeometryEffect(id: "pill", in: pill)
                 }
             }
@@ -75,11 +82,15 @@ struct ClaudeTabBar: View {
     private var swipe: some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
+                if !dragging { withAnimation(.spring(duration: 0.25, bounce: 0.3)) { dragging = true } }
                 let index = Int((value.location.x / width) * CGFloat(AppTab.allCases.count))
                 let tab = AppTab.allCases[min(max(index, 0), AppTab.allCases.count - 1)]
                 if tab != store.tab {
                     withAnimation(.spring(duration: 0.3, bounce: 0.15)) { store.tab = tab }
                 }
+            }
+            .onEnded { _ in
+                withAnimation(.spring(duration: 0.35, bounce: 0.35)) { dragging = false }
             }
     }
 }
@@ -121,7 +132,7 @@ struct TabPeek: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black.opacity(0.35)
+            Color.black.opacity(0.2)
                 .ignoresSafeArea()
                 .onTapGesture { close() }
                 .accessibilityLabel("Cerrar")
