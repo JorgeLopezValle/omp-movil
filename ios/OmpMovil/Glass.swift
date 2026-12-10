@@ -9,15 +9,34 @@ struct GlassIconButton: View {
 
     var body: some View {
         Button(action: action) {
-            CIcon(icon, size: 20)
-                .foregroundStyle(Color.omp.texto)
-                .frame(width: 44, height: 44)
+            Group {
+                if icon == .menu { MenuGlyph() } else { CIcon(icon, size: 20) }
+            }
+            .foregroundStyle(Color.omp.texto)
+            .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
+        .glassEffect(.ompButton, in: .circle)
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
     }
+}
+
+/// Menú de la app oficial: dos líneas, la de abajo más corta (no está en la fuente CDS).
+struct MenuGlyph: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5.5) {
+            Capsule().frame(width: 17, height: 1.7)
+            Capsule().frame(width: 11, height: 1.7)
+        }
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
+    }
+}
+
+extension Glass {
+    /// Cristal relleno de gris, como los botones redondos de arriba en Claude.
+    static var ompButton: Glass { .regular.tint(Color.omp.pestanaSel.opacity(0.75)).interactive() }
 }
 
 /// Cabecera gris pequeña de sección («Dispositivos», «Fijadas»…).

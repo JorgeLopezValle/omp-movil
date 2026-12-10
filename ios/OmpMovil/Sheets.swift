@@ -492,7 +492,7 @@ struct DialogSheet: View {
                                 .font(.claude(size: 17, weight: .semibold))
                                 .frame(maxWidth: .infinity, minHeight: 52)
                                 .foregroundStyle(Color.omp.texto)
-                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .glassEffect(.ompButton, in: .capsule)
                                 .contentShape(Capsule())
                         }
                         .accessibilityIdentifier("dialog-confirm-no")

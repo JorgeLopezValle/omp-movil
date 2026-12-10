@@ -64,6 +64,7 @@ struct CodeView: View {
                 images = []
                 store.sheet = .newLive(draft)
             })
+            .codeStyle()
         }
         .sensoryFeedback(.selection, trigger: store.pinned.count)
         .task(id: polling) {
@@ -112,7 +113,7 @@ struct CodeView: View {
                 .accessibilityLabel("Más")
                 .accessibilityIdentifier("code.more")
             }
-            .glassEffect(.regular.interactive(), in: .capsule)
+            .glassEffect(.ompButton, in: .capsule)
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)

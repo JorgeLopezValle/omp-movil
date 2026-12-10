@@ -290,7 +290,7 @@ struct ArtifactDetailView: View {
             .frame(minHeight: 48)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .glassEffect(.ompButton, in: .capsule)
         .padding(.bottom, 8)
         .accessibilityIdentifier("artifact.openChat")
     }

@@ -20,6 +20,7 @@ struct Composer<Extra: View>: View {
     @State private var dictation = Dictation()
     @State private var sendWhenDone = false
     @FocusState private var focused: Bool
+    private var code = false
 
     init(text: Binding<String>, images: Binding<[Data]>, placeholder: String, busy: Bool = false,
          onSend: @escaping () -> Void, onStop: (() -> Void)? = nil, @ViewBuilder extra: @escaping () -> Extra) {
@@ -58,9 +59,10 @@ struct Composer<Extra: View>: View {
                 trailing
             }
             .padding(.horizontal, 6)
-            .glassEffect(.regular.tint(Color.omp.compositor.opacity(0.55)),
-                         in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Color.omp.compositorBorde))
+            .padding(.vertical, 4)
+            .glassEffect(.regular.tint(Color.omp.compositor.opacity(0.9)),
+                         in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Color.omp.compositorBorde))
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
@@ -91,12 +93,14 @@ struct Composer<Extra: View>: View {
             Button { showPhotos = true } label: { Label("Fotos", systemImage: "photo.on.rectangle") }
             extra()
         } label: {
-            CIcon(.plus, size: 22)
+            CIcon(.plus, size: 20)
                 .foregroundStyle(Color.omp.texto)
-                .frame(width: 40, height: 40)
+                .frame(width: 36, height: 36)
+                .background(Color.omp.pestanaSel, in: Circle())
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 2)
         .accessibilityLabel("Añadir")
         .accessibilityIdentifier("chat-photos")
     }
@@ -109,6 +113,19 @@ struct Composer<Extra: View>: View {
         } else if !empty && !dictation.listening {
             circleButton(icon: .arrowUp, fill: Color.omp.marca, glyph: .white, label: "Enviar", id: "chat-send") {
                 onSend()
+            }
+        } else if code {
+            // Code oficial: micro en círculo gris y enviar apagado hasta que haya texto.
+            HStack(spacing: 0) {
+                circleButton(icon: dictation.listening ? .stopFill : .mic,
+                             fill: dictation.listening ? Color.omp.marca : Color.omp.pestanaSel,
+                             glyph: dictation.listening ? .white : Color.omp.texto,
+                             label: dictation.listening ? "Dejar de escuchar" : "Dictar", id: "chat-mic") {
+                    toggleDictation(send: false)
+                }
+                circleButton(icon: .arrowUp, fill: Color.omp.pestanaSel.opacity(0.6), glyph: Color.omp.texto3,
+                             label: "Enviar", id: "chat-send-off") {}
+                    .disabled(true)
             }
         } else {
             HStack(spacing: 2) {
@@ -132,6 +149,13 @@ struct Composer<Extra: View>: View {
                 }
             }
         }
+    }
+
+    /// Estilo de la pestaña Code: micro en círculo y botón de enviar fijo.
+    func codeStyle() -> Self {
+        var copy = self
+        copy.code = true
+        return copy
     }
 
     private func circleButton(icon: CI, fill: Color, glyph: Color, label: String, id: String,

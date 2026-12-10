@@ -232,9 +232,10 @@ struct ChatScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             queueView
             artifactsCapsule
-            Composer(text: $input, images: $images, placeholder: "Responde a Claude", busy: model.busy,
+            Composer(text: $input, images: $images, placeholder: "Usa / para comandos", busy: model.busy,
                      onSend: { send() },
                      onStop: { Task { input = await model.abort() } })
+            .codeStyle()
         }
         .background {
             LinearGradient(colors: [Color.omp.fondo.opacity(0), Color.omp.fondo], startPoint: .top, endPoint: .center)
