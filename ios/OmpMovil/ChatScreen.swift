@@ -18,6 +18,11 @@ struct ChatScreen: View {
         _model = State(initialValue: ChatModel(api: api, sessionId: sessionId))
     }
 
+    init(api: API, host: LiveHost) {
+        title = host.displayTitle
+        _model = State(initialValue: ChatModel(api: api, host: host))
+    }
+
     private var displayMessages: [Msg] {
         var result: [Msg] = []
         for message in model.messages {
@@ -78,6 +83,8 @@ struct ChatScreen: View {
                 VStack(spacing: 0) {
                     Text(title).font(.callout.weight(.semibold)).lineLimit(1)
                     HStack(spacing: 4) {
+                        if let machine = model.host?.machine { Text(machine) }
+                        if model.host != nil && !model.model.name.isEmpty { Text("·") }
                         Text(model.model.name)
                         if !model.thinking.isEmpty { Text("· \(model.thinking)") }
                         if !model.connected {
@@ -105,43 +112,50 @@ struct ChatScreen: View {
         .onDisappear { model.stop() }
         .onChange(of: phase) {
             if phase == .active && !closing { model.stop(); model.start() } // iOS corta el SSE en segundo plano
+            if phase == .background { model.stop() }
         }
         .onChange(of: picks) { Task { await loadPicks() } }
     }
 
     private var menu: some View {
         Menu {
-            Section {
-                Button { showModels = true } label: {
-                    Label("Modelo: \(model.model.name)", systemImage: "cpu")
+            if !model.isCollab {
+                Section {
+                    Button { showModels = true } label: {
+                        Label("Modelo: \(model.model.name)", systemImage: "cpu")
+                    }
+                    .accessibilityIdentifier("chat-model")
+                    Picker(selection: Binding(get: { model.thinking }, set: { level in
+                        Task { await model.setThinking(level) }
+                    })) {
+                        ForEach(thinkingLevels, id: \.self) { Text($0).tag($0) }
+                    } label: {
+                        Label("Razonamiento", systemImage: "brain")
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("chat-thinking")
                 }
-                .accessibilityIdentifier("chat-model")
-                Picker(selection: Binding(get: { model.thinking }, set: { level in
-                    Task { await model.setThinking(level) }
-                })) {
-                    ForEach(thinkingLevels, id: \.self) { Text($0).tag($0) }
-                } label: {
-                    Label("Razonamiento", systemImage: "brain")
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("chat-thinking")
             }
             Section {
-                Button { Task { await model.compact() } } label: {
-                    Label("Compactar contexto", systemImage: "arrow.down.right.and.arrow.up.left")
+                if !model.isCollab {
+                    Button { Task { await model.compact() } } label: {
+                        Label("Compactar contexto", systemImage: "arrow.down.right.and.arrow.up.left")
+                    }
+                    .accessibilityIdentifier("chat-compact")
                 }
-                .accessibilityIdentifier("chat-compact")
                 Button { Task { await model.reload() } } label: {
-                    Label("Recargar", systemImage: "arrow.clockwise")
+                    Label(model.isCollab ? "Volver a unirse" : "Recargar", systemImage: "arrow.clockwise")
                 }
                 .accessibilityIdentifier("chat-reload")
             }
-            Section {
-                Button(role: .destructive) { Task { await closeSession() } } label: {
-                    Label("Cerrar omp en el servidor", systemImage: "power")
+            if !model.isCollab {
+                Section {
+                    Button(role: .destructive) { Task { await closeSession() } } label: {
+                        Label("Cerrar omp en el servidor", systemImage: "power")
+                    }
+                    .disabled(closing)
+                    .accessibilityIdentifier("chat-close-session")
                 }
-                .disabled(closing)
-                .accessibilityIdentifier("chat-close-session")
             }
         } label: {
             Image(systemName: "ellipsis.circle")

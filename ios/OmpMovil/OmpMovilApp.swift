@@ -12,10 +12,19 @@ struct OmpMovilApp: App {
 
 let defaultServer = "http://192.168.10.150:8787"
 
+/// Sesión viva pedida por un enlace `ompmovil://live/<máquina>/<instanceId>`.
+struct LiveTarget: Hashable {
+    let machine: String
+    let instanceId: String
+}
+
 struct RootView: View {
     @AppStorage("server") private var server = defaultServer
     @AppStorage("token") private var token = ""
     @AppStorage("appearance") private var appearance = "system"
+    @State private var tab = "chats"
+    @State private var openSession: String?
+    @State private var openLive: LiveTarget?
 
     private var colorScheme: ColorScheme? {
         switch appearance {
@@ -28,15 +37,34 @@ struct RootView: View {
     var body: some View {
         Group {
             if let api = API(server: server, token: token) {
-                SessionListView(api: api)
-                    .id(server)
-                    .id(token)
+                TabView(selection: $tab) {
+                    SessionListView(api: api, openId: $openSession)
+                        .tabItem { Label("Chats", systemImage: "bubble.left.and.bubble.right").accessibilityIdentifier("tab.chats") }
+                        .tag("chats")
+                    LiveListView(api: api, open: $openLive)
+                        .tabItem { Label("Code", systemImage: "laptopcomputer").accessibilityIdentifier("tab.code") }
+                        .tag("code")
+                }
+                .toolbarBackground(Color.omp.fondo, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
+                .id(server)
+                .id(token)
             } else {
                 NavigationStack { SettingsView() }
             }
         }
         .ompScreen()
         .preferredColorScheme(colorScheme)
+        .onOpenURL { url in
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if url.host == "live", parts.count == 2 {
+                openLive = LiveTarget(machine: parts[0], instanceId: parts[1])
+                tab = "code"
+            } else if url.host == "session", parts.count == 1 {
+                openSession = parts[0]
+                tab = "chats"
+            }
+        }
     }
 }
 
@@ -252,6 +280,7 @@ struct SettingsView: View {
 
 struct SessionListView: View {
     let api: API
+    @Binding var openId: String?
     @State private var sessions: [SessionInfo] = []
     @State private var query = ""
     @State private var error: String?
@@ -335,6 +364,7 @@ struct SessionListView: View {
             .navigationDestination(for: String.self) { id in
                 ChatScreen(api: api, sessionId: id,
                            title: titles[id] ?? sessions.first { $0.id == id }?.displayTitle ?? "Conversación")
+                    .toolbar(.hidden, for: .tabBar)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -378,6 +408,9 @@ struct SessionListView: View {
         }
         .task { await load() }
         .onChange(of: path) { if path.isEmpty { Task { await load() } } }
+        .onChange(of: openId, initial: true) {
+            if let id = openId { path = [id]; openId = nil }
+        }
         .onChange(of: phase) { if phase == .active && path.isEmpty { Task { await load() } } }
     }
 
@@ -711,6 +744,416 @@ struct NewSessionView: View {
             let id = try await api.newSession(cwd: cwd)
             dismiss()
             onCreate(id)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// Reemplaza el prefijo `/home/<usuario>` por `~`.
+private func shortPath(_ path: String) -> String {
+    let parts = path.split(separator: "/")
+    guard parts.count >= 2, parts[0] == "home" || parts[0] == "Users" else { return path }
+    return parts.count == 2 ? "~" : "~/" + parts.dropFirst(2).joined(separator: "/")
+}
+
+/// Pestaña «Code»: sesiones omp vivas en todas las máquinas.
+struct LiveListView: View {
+    let api: API
+    @Binding var open: LiveTarget?
+    @State private var machines: [Machine] = []
+    @State private var hasLoaded = false
+    @State private var error: String?
+    @State private var path: [LiveHost] = []
+    @State private var showNew = false
+    @State private var notice: String?
+    @Environment(\.scenePhase) private var phase
+
+    private var polling: Bool { phase == .active && path.isEmpty }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            content
+                .navigationTitle("Code")
+                .navigationBarTitleDisplayMode(.large)
+                .ompScreen()
+                .navigationDestination(for: LiveHost.self) { host in
+                    ChatScreen(api: api, host: host).toolbar(.hidden, for: .tabBar)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showNew = true } label: {
+                            Image(systemName: "plus").frame(width: 44, height: 44)
+                                .foregroundStyle(Color.omp.acento)
+                        }
+                        .disabled(!machines.contains { $0.online })
+                        .accessibilityLabel("Nueva sesión")
+                        .accessibilityIdentifier("live.new")
+                    }
+                }
+                .sheet(isPresented: $showNew) {
+                    NewLiveSessionView(api: api, machines: machines) { host in
+                        path = [host]
+                        Task { await load() }
+                    }
+                    .ompSheet()
+                }
+                .alert("Sesión no disponible", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+                    Button("Vale") { notice = nil }
+                } message: {
+                    Text(notice ?? "")
+                }
+        }
+        .task(id: polling) {
+            guard polling else { return }
+            while !Task.isCancelled {
+                await load()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        .task(id: open) {
+            guard let target = open else { return }
+            await load()
+            let host = machines.first { $0.name == target.machine }?.hosts.first { $0.instanceId == target.instanceId }
+            if let host { path = [host] } else { notice = "Esa sesión ya no está abierta en \(target.machine)." }
+            open = nil
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if !hasLoaded {
+            ProgressView("Buscando sesiones…").tint(.omp.acento)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List {
+                if let error {
+                    Label(error, systemImage: "wifi.slash")
+                        .font(.footnote).foregroundStyle(Color.omp.aviso)
+                        .listRowBackground(Color.omp.superficie)
+                        .accessibilityIdentifier("live.error")
+                }
+                ForEach(machines) { machine in
+                    Section {
+                        if machine.online {
+                            ForEach(machine.hosts) { host in
+                                NavigationLink(value: host) { LiveRow(h: host) }
+                                    .listRowBackground(Color.omp.superficie)
+                                    .accessibilityIdentifier("live.host.\(host.machine).\(host.instanceId)")
+                                    .swipeActions(edge: .trailing) {
+                                        if host.closable == true {
+                                            Button(role: .destructive) { Task { await close(host) } } label: {
+                                                Label("Cerrar", systemImage: "xmark.circle")
+                                            }
+                                        }
+                                    }
+                            }
+                        } else if let e = machine.error {
+                            Text(e).font(.footnote).foregroundStyle(Color.omp.texto3)
+                                .listRowBackground(Color.omp.superficie)
+                        }
+                    } header: {
+                        machineHeader(machine)
+                    }
+                }
+                if machines.allSatisfy({ $0.hosts.isEmpty }) { emptyHelp }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .refreshable { await load() }
+        }
+    }
+
+    private func machineHeader(_ m: Machine) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "desktopcomputer").foregroundStyle(Color.omp.texto2)
+            Text(m.name).font(.subheadline.weight(.semibold)).foregroundStyle(Color.omp.texto)
+            Circle().fill(m.online ? Color.omp.exito : Color.omp.texto3).frame(width: 8, height: 8)
+            if !m.online { Text("Sin conexión").font(.footnote).foregroundStyle(Color.omp.texto3) }
+        }
+        .textCase(nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("live.machine.\(m.name)")
+    }
+
+    private var emptyHelp: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "laptopcomputer").font(.largeTitle).foregroundStyle(Color.omp.acento)
+                .accessibilityHidden(true)
+            Text("Sin sesiones abiertas").font(.title3.bold())
+            Text("Abre omp en tu ordenador con collab.autoStart=control y aparecerá aquí. También puedes iniciar una desde el botón +.")
+                .font(.subheadline).foregroundStyle(Color.omp.texto2)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier("live.empty")
+    }
+
+    @MainActor private func load() async {
+        do {
+            machines = try await api.live()
+            error = nil
+        } catch {
+            if Task.isCancelled { return }
+            self.error = error.localizedDescription
+        }
+        hasLoaded = true
+    }
+
+    @MainActor private func close(_ host: LiveHost) async {
+        do {
+            try await api.closeLive(host)
+            await load()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct LiveRow: View {
+    let h: LiveHost
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var status: String {
+        if h.inputRequired { return "Esperando tu decisión" }
+        return h.busy == true ? "Trabajando" : "En espera"
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Group {
+                if h.inputRequired {
+                    Image(systemName: "exclamationmark.bubble.fill").foregroundStyle(Color.omp.aviso)
+                } else if h.busy == true {
+                    ProgressView().controlSize(.small).tint(.omp.acento)
+                } else {
+                    Circle().fill(Color.omp.texto3).frame(width: 8, height: 8)
+                }
+            }
+            .frame(width: 24, height: 24)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(h.displayTitle)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .foregroundStyle(Color.omp.texto)
+                    Spacer(minLength: 0)
+                    if h.participants > 1 {
+                        Label("\(h.participants)", systemImage: "person.2.fill")
+                            .font(.caption.weight(.semibold)).foregroundStyle(Color.omp.texto2)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Color.omp.elevada, in: Capsule())
+                    }
+                }
+                Text(shortPath(h.cwd) + (h.model.map { " · \($0.id)" } ?? ""))
+                    .font(.caption.monospaced()).foregroundStyle(Color.omp.texto2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if h.inputRequired {
+                    Text(status)
+                        .font(.caption.weight(.semibold)).foregroundStyle(Color.omp.aviso)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Color.omp.aviso.opacity(0.14), in: Capsule())
+                        .padding(.top, 2)
+                } else {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(h.busy == true ? Color.omp.acentoTexto : Color.omp.texto2)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(h.displayTitle), \(shortPath(h.cwd)), \(status)")
+        .accessibilityHint("Abrir sesión")
+    }
+}
+
+struct NewLiveSessionView: View {
+    let api: API
+    let machines: [Machine]
+    let onStart: (LiveHost) -> Void
+    @State private var machine: String
+    @State private var dirs: [String] = []
+    @State private var cwd = ""
+    @State private var model = ""
+    @State private var thinking = ""
+    @State private var starting = false
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    init(api: API, machines: [Machine], onStart: @escaping (LiveHost) -> Void) {
+        self.api = api
+        self.machines = machines.filter(\.online)
+        self.onStart = onStart
+        _machine = State(initialValue: self.machines.first?.name ?? "")
+    }
+
+    private var trimmedCwd: String { cwd.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canStart: Bool { !starting && !machine.isEmpty && !trimmedCwd.isEmpty }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.footnote.weight(.semibold)).foregroundStyle(Color.omp.texto3)
+            .padding(.horizontal, 16).padding(.top, 16)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func field<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .padding(.horizontal, 14).frame(minHeight: 54)
+            .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.omp.separador, lineWidth: 1.5) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if machines.count > 1 {
+                        heading("Máquina")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(machines) { m in
+                                    Button { machine = m.name } label: {
+                                        Label(m.name, systemImage: "desktopcomputer")
+                                            .font(.subheadline.weight(.semibold))
+                                            .padding(.horizontal, 14).frame(minHeight: 44)
+                                            .foregroundStyle(machine == m.name ? Color.omp.sobreAcento : Color.omp.texto)
+                                            .background(machine == m.name ? Color.omp.acento : Color.omp.elevada, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(machine == m.name ? .isSelected : [])
+                                    .accessibilityIdentifier("live.newsheet.machine.\(m.name)")
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                        .padding(.horizontal, -16)
+                    }
+                    heading("Carpeta de trabajo")
+                    field {
+                        HStack(spacing: 10) {
+                            Image(systemName: "folder").foregroundStyle(Color.omp.acento).accessibilityHidden(true)
+                            TextField("Ruta en \(machine)", text: $cwd, axis: .vertical)
+                                .font(.subheadline.monospaced())
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .accessibilityLabel("Carpeta de trabajo")
+                                .accessibilityIdentifier("live.newsheet.dir")
+                        }
+                        .padding(.vertical, 5)
+                    }
+                    .disabled(starting)
+                    if !dirs.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(dirs.prefix(10), id: \.self) { dir in
+                                if dir != dirs.first { Divider().overlay(Color.omp.separador).padding(.leading, 16) }
+                                Button { cwd = dir } label: {
+                                    HStack(spacing: 12) {
+                                        Text(shortPath(dir)).font(.caption.monospaced()).foregroundStyle(Color.omp.texto)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 0)
+                                        if dir == cwd { Image(systemName: "checkmark").foregroundStyle(Color.omp.acento) }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(starting)
+                                .accessibilityLabel(dir)
+                                .accessibilityAddTraits(dir == cwd ? .isSelected : [])
+                            }
+                        }
+                        .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .padding(.top, 4)
+                    }
+                    heading("Modelo (opcional)")
+                    field {
+                        TextField("proveedor/modelo · vacío = por defecto", text: $model)
+                            .font(.subheadline.monospaced())
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(.vertical, 14)
+                            .accessibilityIdentifier("live.newsheet.model")
+                    }
+                    .disabled(starting)
+                    heading("Esfuerzo de razonamiento")
+                    field {
+                        Picker("Esfuerzo", selection: $thinking) {
+                            Text("Por defecto").tag("")
+                            ForEach(thinkingLevels, id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("live.newsheet.thinking")
+                    }
+                    .disabled(starting)
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .font(.footnote).foregroundStyle(Color.omp.error)
+                            .padding(.top, 12)
+                            .accessibilityIdentifier("live.newsheet.error")
+                    }
+                }
+                .padding(.horizontal, 16).padding(.bottom, 16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) {
+                Button { Task { await start() } } label: {
+                    HStack(spacing: 8) {
+                        if starting { ProgressView().tint(.omp.sobreAcento) }
+                        Text(starting ? "Iniciando…" : "Iniciar")
+                    }
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .foregroundStyle(Color.omp.sobreAcento)
+                    .background(Color.omp.acento, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canStart)
+                .opacity(canStart || starting ? 1 : 0.5)
+                .accessibilityIdentifier("live.newsheet.start")
+                .padding(16)
+                .background(Color.omp.superficie)
+            }
+            .navigationTitle("Nueva sesión")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { dismiss() }.frame(minHeight: 44)
+                        .foregroundStyle(Color.omp.acentoTexto)
+                        .disabled(starting)
+                        .accessibilityIdentifier("live.newsheet.cancel")
+                }
+            }
+            .foregroundStyle(Color.omp.texto)
+            .background(Color.omp.superficie)
+            .toolbarBackground(Color.omp.superficie, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .task(id: machine) {
+                guard !machine.isEmpty else { return }
+                let old = dirs
+                dirs = (try? await api.dirs(machine: machine)) ?? []
+                if cwd.isEmpty || old.contains(cwd) { cwd = dirs.first ?? "" }
+            }
+        }
+        .interactiveDismissDisabled(starting)
+    }
+
+    @MainActor private func start() async {
+        guard canStart else { return }
+        starting = true
+        error = nil
+        defer { starting = false }
+        let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let host = try await api.spawn(machine: machine, cwd: trimmedCwd,
+                                           model: m.isEmpty ? nil : m, thinking: thinking.isEmpty ? nil : thinking)
+            dismiss()
+            onStart(host)
         } catch {
             self.error = error.localizedDescription
         }

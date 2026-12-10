@@ -1,7 +1,15 @@
 """Servidor de pruebas de UI: solo datos sintéticos, sin acceso a omp ni a credenciales."""
+import asyncio
+import base64
+import hashlib
 import json
+import os
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from websockets.asyncio.server import serve
 
 last_response = {}
 questions = [
@@ -37,6 +45,89 @@ def messages():
     return history
 
 
+# Sesiones vivas simuladas (Collab): clave AES y token de escritura fijos por host.
+def make_host(machine, instance, cwd, name=None, **extra):
+    return {"machine": machine, "instanceId": instance, "generation": 1, "pid": 1000, "sessionId": "sess-" + instance,
+            "sessionName": name, "cwd": cwd, "model": {"provider": "openai-codex", "id": "gpt-6-luna"},
+            "startedAt": time.time() * 1000, "participants": 1, "relayConnected": True, "inputRequired": False,
+            "inputKind": None, "busy": False, "access": "control", "closable": False, **extra}
+
+
+LIVE = {
+    "servidor": {"online": True, "error": None, "hosts": [
+        make_host("servidor", "aaaaaaaaaaaaaaaa", "/home/jorlo/omp-movil", "Arreglar la reconexión", busy=True),
+        make_host("servidor", "bbbbbbbbbbbbbbbb", "/home/jorlo/kodi", "Revisar la caja de Kodi", inputRequired=True, inputKind="approval", busy=False)]},
+    "P1": {"online": True, "error": None, "hosts": [make_host("P1", "cccccccccccccccc", "/home/jorlo/proyectos", "Probar el visor")]},
+    "P2": {"online": False, "error": "sin conexión", "hosts": []},
+}
+DIRS = {"servidor": ["/home/jorlo/omp-movil", "/home/jorlo/kodi"], "P1": ["/home/jorlo/proyectos"], "P2": []}
+spawned = 0
+
+
+def secret(instance):
+    return hashlib.sha256(("clave-" + instance).encode()).digest() + hashlib.sha256(("token-" + instance).encode()).digest()[:16]
+
+
+def room_id(instance):
+    return "room" + instance
+
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def api_parts(path):
+    return path.partition("/api/")[2].split("/") if "/api/" in path else []
+
+
+def seal(aes, frame):
+    iv = os.urandom(12)
+    return bytes(4) + iv + aes.encrypt(iv, json.dumps(frame, ensure_ascii=False).encode(), None)
+
+
+async def relay(ws):
+    """Relay + host simulado: un único proceso hace de sala y de omp."""
+    instance = ws.request.path.split("?")[0].rsplit("/", 1)[-1].removeprefix("room")
+    aes = AESGCM(secret(instance)[:32])
+
+    async def send(frame):
+        await ws.send(seal(aes, frame))
+
+    async for raw in ws:
+        if isinstance(raw, str):
+            continue
+        msg = json.loads(aes.decrypt(raw[4:16], raw[16:], None))
+        kind = msg.get("t")
+        if kind == "hello":
+            cwd = next((h["cwd"] for m in LIVE.values() for h in m["hosts"] if h["instanceId"] == instance), "/home/jorlo")
+            await send({"t": "welcome", "proto": 3, "header": {"type": "session", "id": "x", "cwd": cwd},
+                        "state": {"isStreaming": False, "queuedMessageCount": 0, "cwd": cwd, "participants": []},
+                        "agents": [], "entryCount": 2})
+            await send({"t": "snapshot-chunk", "final": True, "entries": [
+                {"type": "message", "message": {"role": "user", "content": "Hola desde el PC", "timestamp": 1}},
+                {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "Respuesta guardada en el PC"}], "timestamp": 2}}]})
+            if instance.startswith("bbbb"):
+                await send({"t": "ui-request", "request": {"reqId": "r1", "kind": "select", "title": "¿Permitir bash?", "options": ["Permitir", "Denegar"], "approval": True}})
+        elif kind == "prompt":
+            text = msg.get("text", "")
+            now = int(time.time() * 1000)
+            user = {"role": "custom", "customType": "collab-prompt", "content": text, "timestamp": now}
+            reply = {"role": "assistant", "content": [{"type": "text", "text": "Eco: " + text}], "timestamp": now + 1}
+            for event in ({"type": "agent_start"}, {"type": "message_start", "message": user}, {"type": "message_end", "message": user},
+                          {"type": "message_start", "message": reply}, {"type": "message_end", "message": reply}, {"type": "agent_end"}):
+                await send({"t": "event", "event": event})
+            await send({"t": "state", "state": {"isStreaming": False, "queuedMessageCount": 0, "cwd": "/home/jorlo", "participants": []}})
+        elif kind == "ui-response":
+            await send({"t": "ui-request-end", "reqId": msg.get("reqId")})
+
+
+def run_relay():
+    async def main():
+        async with serve(relay, "127.0.0.1", 8767):
+            await asyncio.Future()
+    asyncio.run(main())
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -51,8 +142,40 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def respond_empty(self):
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def live_post(self, parts, cmd):
+        global spawned
+        machine = LIVE.get(parts[0])
+        if machine is None:
+            self.respond({"error": "máquina desconocida"}, 404)
+        elif parts[1:] == ["spawn"]:
+            spawned += 1
+            host = make_host(parts[0], "dddddddddddd%04d" % spawned, cmd.get("cwd", "/home/jorlo"), closable=True)
+            machine["hosts"].append(host)
+            self.respond({"host": host})
+        else:
+            host = next((h for h in machine["hosts"] if h["instanceId"] == parts[1]), None)
+            if host is None:
+                self.respond({"error": "sesión desconocida"}, 404)
+            elif parts[2] == "link":
+                self.respond({"url": "ws://127.0.0.1:8767/r/%s.%s" % (room_id(host["instanceId"]), b64url(secret(host["instanceId"]))), "generation": host["generation"]})
+            else:
+                machine["hosts"].remove(host)
+                self.respond_empty()
+
     def do_GET(self):
         global last_response
+        parts = api_parts(self.path)
+        if parts == ["live"]:
+            self.respond({"machines": [{"name": n, **m} for n, m in LIVE.items()]})
+            return
+        if len(parts) == 3 and parts[0] == "machines" and parts[2] == "dirs":
+            self.respond({"dirs": DIRS.get(parts[1], [])})
+            return
         if self.path == "/last-response":
             self.respond(last_response)
         elif self.path.endswith("/api/sessions"):
@@ -99,6 +222,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         global last_response
         cmd = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        parts = api_parts(self.path)
+        if parts == ["presence"]:
+            self.respond_empty()
+            return
+        if parts[:1] == ["live"]:
+            self.live_post(parts[1:], cmd)
+            return
         if self.path.endswith("/close"):
             self.respond({})
             return
@@ -122,4 +252,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=run_relay, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", 8766), Handler).serve_forever()

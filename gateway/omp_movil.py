@@ -7,18 +7,31 @@ API (todas con `Authorization: Bearer <token>` salvo /app.ipa):
   GET  /api/sessions/<id>/events     SSE con los frames RPC de omp (chunks ya unidos)
   POST /api/sessions/<id>/rpc        comando RPC -> su respuesta (extension_ui_response -> 202)
   POST /api/sessions/<id>/close      termina el proceso omp de esa conversación
+  GET  /api/live                     máquinas con sus sesiones omp vivas (collab list)
+  POST /api/live/<m>/<id>/link       {"generation": N} -> {"url","generation"} (409 stale_generation)
+  POST /api/live/<m>/spawn           {"cwd","model"?,"thinking"?} -> {"host"} (omp nuevo en tmux)
+  POST /api/live/<m>/<id>/close      cierra un host abierto por la pasarela (204)
+  GET  /api/machines/<m>/dirs        carpetas recientes de esa máquina
+  POST /api/presence {"key"}         la app tiene ese chat abierto: sin avisos 45 s (204)
   GET  /app.ipa                      última IPA sin firmar
+
+Entorno: OMP_MOVIL_MACHINES=servidor=local,P1=pc (nombre=local | alias ssh);
+HA_URL, HA_TOKEN, HA_NOTIFY para avisar al iPhone vía Home Assistant.
 """
 import base64
 import glob
 import json
 import os
 import queue
+import re
 import secrets
+import shlex
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OMP = os.environ.get("OMP_BIN", os.path.expanduser("~/.local/bin/omp"))
@@ -28,12 +41,19 @@ PORT = int(os.environ.get("OMP_MOVIL_PORT", "8787"))
 IPA = os.path.expanduser(os.environ.get("OMP_MOVIL_IPA", "~/omp-movil/dist/OmpMovil.ipa"))
 IDLE_SECS = int(os.environ.get("OMP_MOVIL_IDLE", "900"))
 MAX_BODY = 32 << 20  # imágenes en base64 incluidas
+MACHINES = dict(p.split("=", 1) for p in os.environ.get("OMP_MOVIL_MACHINES", "servidor=local").split(",") if "=" in p)
+HA_URL = os.environ.get("HA_URL", "http://127.0.0.1:8123").rstrip("/")
+HA_TOKEN = os.environ.get("HA_TOKEN", "")
+HA_NOTIFY = os.environ.get("HA_NOTIFY", "")
+PRESENCE_SECS = 45
+WATCH_SECS = 12 * 3600
 
 
 class Agent:
     """Un proceso omp en modo RPC ligado a una conversación."""
 
     def __init__(self, cwd, resume=None):
+        self.cwd = cwd
         args = [OMP, "--mode", "rpc-ui"] + (["--resume", resume] if resume else [])
         self.p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   start_new_session=True)  # stderr de omp -> journal
@@ -96,6 +116,7 @@ class Agent:
             m = f.get("method")
             if m in ("select", "confirm", "input", "editor", "ask"):
                 self.pending_ui[f["id"]] = f
+                notify_rpc(self, "necesita tu decisión")
             elif m == "cancel":
                 self.pending_ui.pop(f.get("targetId"), None)
             elif m in ("setWidget", "setStatus"):
@@ -103,7 +124,9 @@ class Agent:
         elif t == "agent_start":
             self.busy = True
         elif t == "session_settled":
-            self.busy = False
+            was, self.busy = self.busy, False
+            if was:
+                notify_rpc(self, "ha terminado")
         self._broadcast(f)
 
     def _broadcast(self, f):
@@ -279,9 +302,252 @@ def list_sessions(limit=400):
     return out
 
 
+# ---- varias máquinas: sesiones omp vivas (collab) --------------------------------------------
+LOCK = threading.Lock()
+OWNED = {}      # (máquina, instanceId) -> sesión tmux abierta por la pasarela
+WATCH = {}      # (máquina, instanceId) -> {"t": marcado, "busy": bool|None, "need": bool|None}
+PRESENCE = {}   # clave -> time.monotonic() del último latido de la app
+_live = {}      # máquina -> (monotonic, resultado)
+ID_RE = re.compile(r"^[\w-]+$")
+CWD_RE = re.compile(r"^/[\w./@+ -]*$")
+ARG_RE = re.compile(r"^[\w./:@+-]+$")
+
+
+def run(machine, argv, timeout):
+    """Ejecuta argv en la máquina (local directo, resto por ssh)."""
+    target = MACHINES[machine]
+    cmd = argv if target == "local" else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", target, shlex.join(argv)]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"tiempo agotado ({timeout} s)")
+
+
+def omp_argv(machine, *args):
+    return [OMP if MACHINES[machine] == "local" else "omp", *args]
+
+
+def fetch(machine, fresh=False):
+    with LOCK:
+        hit = _live.get(machine)
+    if hit and not fresh and time.monotonic() - hit[0] < 2:
+        return hit[1]
+    try:
+        r = run(machine, omp_argv(machine, "collab", "list", "--json"), 8)
+        if r.returncode:
+            raise RuntimeError((r.stderr or r.stdout).strip()[-200:] or f"código {r.returncode}")
+        hosts = json.loads(r.stdout)["hosts"]
+        with LOCK:
+            ids = {h["instanceId"] for h in hosts}
+            for k in [k for k in OWNED if k[0] == machine and k[1] not in ids]:
+                del OWNED[k]
+            hosts = [{**h, "machine": machine, "closable": (machine, h["instanceId"]) in OWNED} for h in hosts]
+        out = {"name": machine, "online": True, "error": None, "hosts": hosts}
+    except (RuntimeError, OSError, ValueError, KeyError) as e:
+        out = {"name": machine, "online": False, "error": str(e) or type(e).__name__, "hosts": []}
+    with LOCK:
+        _live[machine] = (time.monotonic(), out)
+    return out
+
+
+def live():
+    with ThreadPoolExecutor(len(MACHINES) or 1) as ex:
+        return list(ex.map(fetch, MACHINES))
+
+
+def watch(machine, iid):
+    with LOCK:
+        w = WATCH.setdefault((machine, iid), {"busy": None, "need": None})
+        w["t"] = time.time()
+
+
+def present(key):
+    t = PRESENCE.get(key)
+    return t is not None and time.monotonic() - t < PRESENCE_SECS
+
+
+def notify(title, message, url, tag):
+    """Aviso al iPhone por Home Assistant; en hilo aparte, errores solo a log."""
+    if not HA_TOKEN or not HA_NOTIFY:
+        return
+
+    def send():
+        body = json.dumps({"title": title, "message": message,
+                           "data": {"url": url, "tag": tag, "push": {"interruption-level": "time-sensitive"}}}).encode()
+        req = urllib.request.Request(f"{HA_URL}/api/services/notify/{HA_NOTIFY}", data=body, method="POST",
+                                     headers={"Authorization": f"Bearer {HA_TOKEN}", "Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req, timeout=10).close()
+        except Exception as e:
+            print("aviso HA fallido:", e, file=sys.stderr)
+
+    threading.Thread(target=send, daemon=True).start()
+
+
+def notify_rpc(agent, what):
+    sid = agent.session_id
+    if present(sid):
+        return
+    title = None
+    try:
+        m = meta(agent.session_file) if agent.session_file else {}
+        title = m.get("title") or m.get("first")
+    except (OSError, ValueError):
+        pass
+    title = (title or os.path.basename(agent.cwd) or "conversación")[:80]
+    notify("omp · servidor", f"{title}: {what}", f"ompmovil://session/{sid}", f"omp-{sid}")
+
+
+def watch_once():
+    now = time.time()
+    with LOCK:
+        for k in [k for k, w in WATCH.items() if now - w["t"] > WATCH_SECS]:
+            del WATCH[k]
+        keys = list(WATCH)
+    for machine in {k[0] for k in keys}:
+        r = fetch(machine)
+        if not r["online"]:
+            continue
+        hosts = {h["instanceId"]: h for h in r["hosts"]}
+        for k in [k for k in keys if k[0] == machine]:
+            h, w = hosts.get(k[1]), WATCH.get(k)
+            if not w:
+                continue
+            if not h:
+                WATCH.pop(k, None)
+                continue
+            busy, need = bool(h.get("busy")), bool(h.get("inputRequired"))
+            what = None
+            if w["need"] is False and need:
+                what = {"approval": "necesita tu aprobación", "ask": "tiene una pregunta"}.get(h.get("inputKind"), "necesita tu decisión")
+            elif w["busy"] and not busy:
+                what = "ha terminado"
+            w["busy"], w["need"] = busy, need
+            if what and not present(f"{machine}/{k[1]}"):
+                title = h.get("sessionName") or os.path.basename(h.get("cwd") or "") or "sesión"
+                notify(f"omp · {machine}", f"{title}: {what}", f"ompmovil://live/{machine}/{k[1]}", f"omp-{k[1]}")
+
+
+def watch_loop():
+    while True:
+        time.sleep(5)
+        try:
+            watch_once()
+        except Exception as e:  # el vigilante no debe morir
+            print("vigilante:", e, file=sys.stderr)
+
+
+def recent_dirs(machine):
+    root = shlex.quote(SESSIONS) if MACHINES[machine] == "local" else "~/.omp/agent/sessions"
+    script = rf"""cd {root} 2>/dev/null || exit 0
+ls -1td ./*/ 2>/dev/null | head -40 | while read -r d; do f=$(ls -1t "$d"*.jsonl 2>/dev/null | head -n1); [ -n "$f" ] || continue
+  c=$(head -n3 "$f" | sed -n '/"type":"session"/s/^.*"cwd" *: *"\([^"]*\)".*$/\1/p' | head -n1)
+  [ -n "$c" ] && [ -d "$c" ] && echo "$c"
+done
+true"""
+    r = run(machine, ["sh", "-c", script], 15)
+    return list(dict.fromkeys(r.stdout.splitlines()))[:25]
+
+
+def link_live(machine, iid, body):
+    r = run(machine, omp_argv(machine, "collab", "link", iid, "--json"), 15)
+    out = r.stdout + r.stderr
+    if "stale_generation" in out:
+        return 409, {"error": "stale_generation"}
+    if r.returncode:
+        if iid not in {h["instanceId"] for h in fetch(machine, True)["hosts"]}:
+            return 404, {"error": "sesión desconocida"}
+        return 502, {"error": out.strip()[-200:]}
+    j = json.loads(r.stdout)
+    if body.get("generation") not in (None, j["generation"]):
+        return 409, {"error": "stale_generation"}
+    watch(machine, iid)
+    return 200, {"url": j["url"], "generation": j["generation"]}
+
+
+def spawn_live(machine, body):
+    cwd, model, thinking = body.get("cwd"), body.get("model"), body.get("thinking")
+    if not isinstance(cwd, str) or not CWD_RE.match(cwd) or ".." in cwd.split("/"):
+        return 400, {"error": "carpeta no válida"}
+    for v in (model, thinking):
+        if v is not None and not (isinstance(v, str) and ARG_RE.match(v)):
+            return 400, {"error": "modelo o razonamiento no válidos"}
+    first = fetch(machine, True)
+    if not first["online"]:
+        return 502, {"error": first["error"]}
+    before = {h["instanceId"] for h in first["hosts"]}
+    name = "omp-movil-" + secrets.token_hex(4)
+    args = (["--model", model] if model else []) + (["--thinking", thinking] if thinking else [])
+    cmd = ["tmux", "new-session", "-d", "-s", name, "-c", cwd, *omp_argv(machine, *args)]
+    r = run(machine, ["sh", "-c", f"test -d {shlex.quote(cwd)} || exit 3; exec {shlex.join(cmd)}"], 15)
+    if r.returncode == 3:
+        return 400, {"error": f"no existe la carpeta {cwd}"}
+    if r.returncode:
+        return 502, {"error": r.stderr.strip()[-200:] or "tmux falló"}
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        time.sleep(1)
+        for h in fetch(machine, True)["hosts"]:
+            if h["instanceId"] not in before and os.path.normpath(h["cwd"]) == os.path.normpath(cwd):
+                with LOCK:
+                    OWNED[(machine, h["instanceId"])] = name
+                watch(machine, h["instanceId"])
+                return 200, {"host": {**h, "closable": True}}
+    run(machine, ["tmux", "kill-session", "-t", name], 10)
+    return 504, {"error": "omp no publicó la sesión en 30 s"}
+
+
+def close_live(machine, iid):
+    with LOCK:
+        name = OWNED.pop((machine, iid), None)
+        WATCH.pop((machine, iid), None)
+        _live.pop(machine, None)
+    if not name:
+        return 403, {"error": "esa sesión no la abrió la pasarela"}
+    run(machine, ["tmux", "kill-session", "-t", name], 10)
+    return 204, None
+
+
+def get_live(parts):
+    if parts == ["api", "live"]:
+        return 200, {"machines": live()}
+    if len(parts) == 4 and parts[1] == "machines" and parts[3] == "dirs":
+        if parts[2] not in MACHINES:
+            return 404, {"error": "máquina desconocida"}
+        return 200, {"dirs": recent_dirs(parts[2])}
+    return 404, {"error": "ruta desconocida"}
+
+
+def post_live(parts, body):
+    if parts == ["api", "presence"]:
+        key = body.get("key")
+        if not isinstance(key, str) or not key:
+            return 400, {"error": "falta key"}
+        PRESENCE[key] = time.monotonic()
+        return 204, None
+    if len(parts) < 4 or parts[1] != "live" or parts[2] not in MACHINES:
+        return 404, {"error": "ruta desconocida"}
+    machine = parts[2]
+    if len(parts) == 4 and parts[3] == "spawn":
+        return spawn_live(machine, body)
+    if len(parts) == 5 and ID_RE.match(parts[3]):
+        if parts[4] == "link":
+            return link_live(machine, parts[3], body)
+        if parts[4] == "close":
+            return close_live(machine, parts[3])
+    return 404, {"error": "ruta desconocida"}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
+
+    def _reply(self, code, obj):
+        if obj is not None:
+            return self._json(code, obj)
+        self.send_response(code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
@@ -324,6 +590,8 @@ class Handler(BaseHTTPRequestHandler):
                 if a:
                     self._events(a)
                 return
+            if parts[:2] in (["api", "live"], ["api", "machines"]):
+                return self._reply(*get_live(parts))
             self._json(404, {"error": "ruta desconocida"})
         except Exception as e:
             self._json(500, {"error": str(e)})
@@ -334,6 +602,8 @@ class Handler(BaseHTTPRequestHandler):
         parts = self.path.split("?")[0].strip("/").split("/")
         try:
             body = self._body()
+            if parts[:2] in (["api", "live"], ["api", "presence"]):
+                return self._reply(*post_live(parts, body))
             if parts == ["api", "sessions"]:
                 cwd = os.path.expanduser(body.get("cwd") or "~")
                 if not os.path.isdir(cwd):
@@ -405,6 +675,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=AGENTS.reap, daemon=True).start()
+    threading.Thread(target=watch_loop, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
     print(f"omp-movil escuchando en :{PORT}", flush=True)

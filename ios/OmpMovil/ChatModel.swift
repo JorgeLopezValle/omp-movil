@@ -38,6 +38,13 @@ final class ChatModel {
     let api: API
     let sessionId: String  // id con el que la pasarela conoce el proceso, aunque omp bifurque el fichero
     private var forkWarned = false
+    var host: LiveHost?    // sesión Collab (remota); nil = sesión RPC del servidor
+    var isCollab: Bool { host != nil }
+    private var collab: CollabClient?
+    private var presence: Task<Void, Never>?
+    private var snapshot: [JSON] = []           // entries del snapshot que aún está llegando
+    private var snapshotTotal = 0
+    private var reqIds: [String: JSON] = [:]    // id del diálogo -> reqId original de Collab
     var messages: [Msg] = []
     var tools: [String: ToolState] = [:]
     var busy = false
@@ -56,10 +63,27 @@ final class ChatModel {
         self.sessionId = sessionId
     }
 
+    init(api: API, host: LiveHost) {
+        self.api = api
+        self.sessionId = host.sessionId
+        self.host = host
+    }
+
     // MARK: conexión
 
     func start() {
         guard stream == nil else { return }
+        presence = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.api.presence(self.host.map { "\($0.machine)/\($0.instanceId)" } ?? self.sessionId)
+                try? await Task.sleep(for: .seconds(20))
+            }
+        }
+        if isCollab {
+            stream = Task { [weak self] in await self?.connectCollab() }
+            return
+        }
         stream = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -75,10 +99,50 @@ final class ChatModel {
     func stop() {
         stream?.cancel()
         stream = nil
+        presence?.cancel()
+        presence = nil
+        collab?.stop()
+        collab = nil
         connected = false
     }
 
+    /// Pide el enlace de la sala y se une como invitado. Si la sala rotó (stale_generation) busca la nueva en `live()`.
+    private func connectCollab() async {
+        guard let h = host else { return }
+        do {
+            let url = try await collabURL(h)
+            guard !Task.isCancelled else { return }
+            let c = CollabClient(link: try CollabLink.parse(url))
+            c.onFrame = { [weak self] in self?.handleCollab($0) }
+            c.onDisconnect = { [weak self] in self?.connected = false }
+            c.onFatal = { [weak self] m in
+                self?.connected = false
+                self?.notice = m
+            }
+            collab = c
+            c.start()
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    private func collabURL(_ h: LiveHost) async throws -> String {
+        do {
+            return try await api.link(h)
+        } catch let e as APIError where e.message == "stale_generation" {
+            let fresh = try await api.live().flatMap(\.hosts).first { $0.machine == h.machine && $0.instanceId == h.instanceId }
+            guard let fresh else { throw APIError(message: "La sesión ya no está abierta en \(h.machine).") }
+            host = fresh
+            return try await api.link(fresh)
+        }
+    }
+
     func reload() async {
+        if isCollab {  // Recargar = volver a unirse a la sala
+            stop()
+            start()
+            return
+        }
         do {
             let d = try await api.rpc(sessionId, ["type": "get_messages", "tail": 200])
             let list = d["messages"]?.arrayValue ?? []
@@ -144,6 +208,8 @@ final class ChatModel {
             }
         case "agent_start":
             busy = true
+        case "agent_end":
+            if isCollab { busy = false }  // en Collab no hay session_settled; `state` lo confirma
         case "session_settled":
             busy = false
             Task { await refreshState() }
@@ -165,10 +231,119 @@ final class ChatModel {
         }
     }
 
+    // MARK: Collab
+
+    func handleCollab(_ f: JSON) {
+        switch f["t"]?.stringValue {
+        case "welcome":
+            connected = true
+            snapshot = []
+            snapshotTotal = f["entryCount"]?.intValue ?? 0
+            if let s = f["state"] { applyCollabState(s) }
+            if snapshotTotal == 0 { rebuild() }
+        case "snapshot-chunk":
+            snapshot += f["entries"]?.arrayValue ?? []
+            if f["final"]?.boolValue == true || snapshot.count >= snapshotTotal { rebuild() }
+        case "entry":
+            guard let e = f["entry"] else { return }
+            var msgs = messages
+            var tl = tools
+            ingestEntry(e, into: &msgs, tools: &tl)
+            messages = msgs
+            tools = tl
+        case "event":
+            if let e = f["event"] { handle(e) }
+        case "state":
+            if let s = f["state"] { applyCollabState(s) }
+        case "ui-request":
+            guard let r = f["request"], let reqId = r["reqId"] else { return }
+            let id = reqId.stringValue ?? String(reqId.intValue ?? 0)
+            reqIds[id] = reqId
+            var d: [String: JSON] = ["type": "extension_ui_request", "id": .string(id),
+                                     "title": .string(r["title"]?.stringValue ?? "")]
+            if r["kind"]?.stringValue == "editor" {
+                d["method"] = "editor"
+                d["prefill"] = r["prefill"] ?? ""
+            } else {
+                // las aprobaciones también son un select; la respuesta es el texto de la opción elegida
+                let options = r["options"]?.arrayValue ?? []
+                d["method"] = "select"
+                d["options"] = .array(options.map { .string($0.stringValue ?? $0["label"]?.stringValue ?? "") })
+                d["optionDetails"] = .array(options.map { o in
+                    var detail: [String: JSON] = [:]
+                    if let t = o["description"]?.stringValue { detail["description"] = .string(t) }
+                    return .object(detail)
+                })
+            }
+            dialog = .object(d)
+        case "ui-request-end":
+            if let reqId = f["reqId"] {
+                let id = reqId.stringValue ?? String(reqId.intValue ?? 0)
+                reqIds[id] = nil
+                if dialog?["id"]?.stringValue == id { dialog = nil }
+            }
+        case "bye":
+            connected = false
+            collab?.stop()
+            notice = "La sesión ha terminado" + (f["reason"]?.stringValue.map { ": \($0)" } ?? ".")
+        case "error":
+            if f["resync"]?.boolValue != true { notice = f["message"]?.stringValue }
+        default:
+            break  // agents y demás no se usan
+        }
+    }
+
+    private func applyCollabState(_ s: JSON) {
+        busy = (s["isStreaming"]?.boolValue ?? false) || (s["isCompacting"]?.boolValue ?? false)
+        if let m = s["model"] {
+            model = ModelInfo(provider: m["provider"]?.stringValue ?? "", id: m["id"]?.stringValue ?? "",
+                              name: m["name"]?.stringValue ?? m["id"]?.stringValue ?? "")
+        }
+        if let t = s["thinkingLevel"]?.stringValue { thinking = t }
+    }
+
+    /// Rehace la conversación entera con las entries del snapshot.
+    private func rebuild() {
+        var msgs: [Msg] = []
+        var tl: [String: ToolState] = [:]
+        for e in snapshot { ingestEntry(e, into: &msgs, tools: &tl) }
+        snapshot = []
+        liveKeys = [:]
+        messages = msgs
+        tools = tl
+        hiddenCount = 0
+        connected = true
+    }
+
+    /// Solo cuentan los mensajes y los prompts de invitados; model_change y compañía se ignoran.
+    private func ingestEntry(_ e: JSON, into msgs: inout [Msg], tools tl: inout [String: ToolState]) {
+        switch (e["type"]?.stringValue, e["customType"]?.stringValue) {
+        case ("message", _):
+            if let m = e["message"] { ingest(m, into: &msgs, tools: &tl) }
+        case ("custom_message", "collab-prompt"):
+            var m: [String: JSON] = ["role": "custom", "customType": "collab-prompt", "content": e["content"] ?? ""]
+            if let ts = e["timestamp"]?.doubleValue ?? Self.isoMillis(e["timestamp"]?.stringValue) { m["timestamp"] = .number(ts) }
+            ingest(.object(m), into: &msgs, tools: &tl)
+        default:
+            break
+        }
+    }
+
+    private static func isoMillis(_ s: String?) -> Double? {
+        guard let s else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d.timeIntervalSince1970 * 1000 }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s).map { $0.timeIntervalSince1970 * 1000 }
+    }
+
     /// Añade o sustituye un AgentMessage; los toolResult van al estado de su herramienta.
     @discardableResult
     private func ingest(_ m: JSON, into msgs: inout [Msg], tools tl: inout [String: ToolState]) -> String? {
-        let role = m["role"]?.stringValue ?? "?"
+        var role = m["role"]?.stringValue ?? "?"
+        let guestPrompt = role == "custom" && m["customType"]?.stringValue == "collab-prompt"
+        if guestPrompt { role = "user" }
         let ts = m["timestamp"]?.doubleValue ?? Date().timeIntervalSince1970 * 1000
         if role == "toolResult" {
             if let id = m["toolCallId"]?.stringValue {
@@ -183,7 +358,11 @@ final class ChatModel {
             guard !t.isEmpty else { return nil }
             blocks = [Block(kind: .text, text: t)]
         }
-        let id = "\(role)-\(Int(ts))"
+        var id = "\(role)-\(Int(ts))"
+        // el prompt llega como entry y como evento con marcas de tiempo distintas: se funden por texto
+        if guestPrompt, let old = msgs.last(where: {
+            $0.role == "user" && abs($0.ts - ts) < 10_000 && $0.blocks.first?.text == blocks.first?.text
+        }) { id = old.id }
         let err = m["stopReason"]?.stringValue == "aborted" ? "Interrumpido" : m["errorMessage"]?.stringValue
         let msg = Msg(id: id, ts: ts, role: role, blocks: blocks, error: err)
         if let i = msgs.lastIndex(where: { $0.id == id }) { msgs[i] = msg } else { msgs.append(msg) }
@@ -238,6 +417,16 @@ final class ChatModel {
 
     /// Envía un mensaje; si omp está trabajando lo mete como corrección (steer).
     func send(_ text: String, images: [Data]) async {
+        if isCollab {
+            var frame: [String: JSON] = ["t": "prompt", "text": .string(text)]
+            if !images.isEmpty {
+                frame["images"] = .array(images.map { data -> JSON in
+                    ["type": "image", "mimeType": "image/jpeg", "data": .string(data.base64EncodedString())]
+                })
+            }
+            sendCollab(.object(frame))
+            return
+        }
         var cmd: [String: JSON] = ["type": "prompt", "message": .string(text)]
         if !images.isEmpty {
             cmd["images"] = .array(images.map { data -> JSON in
@@ -250,22 +439,40 @@ final class ChatModel {
 
     /// Para el turno y devuelve el texto que estaba en cola para volver a editarlo.
     func abort() async -> String {
+        if isCollab {
+            sendCollab(["t": "abort"])
+            return ""
+        }
         guard let d = try? await api.rpc(sessionId, ["type": "abort_and_restore_queue"]) else { return "" }
         queued = []
         return queueTexts(d).joined(separator: "\n\n")
     }
 
     func setModel(_ m: ModelInfo) async {
+        if isCollab { return }  // un invitado no puede cambiar de modelo
         await run(["type": "set_model", "provider": .string(m.provider), "modelId": .string(m.id)])
     }
 
     func setThinking(_ level: String) async {
+        if isCollab { return }
         await run(["type": "set_thinking_level", "level": .string(level)])
     }
 
-    func compact() async { await run(["type": "compact"]) }
+    func compact() async {
+        if isCollab { return }
+        await run(["type": "compact"])
+    }
+
+    private func sendCollab(_ frame: JSON) {
+        guard let collab, connected else {
+            notice = "Sin conexión con la sesión; espera a que vuelva."
+            return
+        }
+        collab.send(frame)
+    }
 
     func models() async -> [ModelInfo] {
+        if isCollab { return [] }
         let d = try? await api.rpc(sessionId, ["type": "get_available_models"])
         return (d?["models"]?.arrayValue ?? []).map {
             ModelInfo(provider: $0["provider"]?.stringValue ?? "", id: $0["id"]?.stringValue ?? "",
@@ -276,6 +483,14 @@ final class ChatModel {
     func respond(_ fields: [String: JSON]) async {
         guard let id = dialog?["id"] else { return }
         dialog = nil
+        if isCollab {
+            // value = texto elegido (select) o escrito (editor); cancelar = sin value
+            let key = id.stringValue ?? ""
+            var frame: [String: JSON] = ["t": "ui-response", "reqId": reqIds.removeValue(forKey: key) ?? id]
+            if let v = fields["value"] { frame["value"] = v }
+            collab?.send(.object(frame))
+            return
+        }
         var body = fields
         body["type"] = "extension_ui_response"
         body["id"] = id

@@ -20,6 +20,43 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     var date: Date { Date(timeIntervalSince1970: updated) }
 }
 
+struct LiveModel: Decodable, Hashable {
+    let provider: String
+    let id: String
+}
+
+/// Sesión omp viva de una máquina (Collab).
+struct LiveHost: Decodable, Identifiable, Hashable {
+    let machine: String
+    let instanceId: String
+    let generation: Int
+    let pid: Int?
+    let sessionId: String
+    let sessionName: String?
+    let cwd: String
+    let model: LiveModel?
+    let startedAt: Double
+    let participants: Int
+    let relayConnected: Bool
+    let inputRequired: Bool
+    let inputKind: String?
+    let busy: Bool?
+    let access: String
+    let closable: Bool?
+
+    var id: String { "\(machine)/\(instanceId)" }
+    var folder: String { (cwd as NSString).lastPathComponent }
+    var displayTitle: String { sessionName.map(cleanTitle) ?? folder }
+}
+
+struct Machine: Decodable, Identifiable, Hashable {
+    let name: String
+    let online: Bool
+    let error: String?
+    let hosts: [LiveHost]
+    var id: String { name }
+}
+
 /// Cliente de la pasarela omp-movil del servidor.
 struct API {
     let base: URL
@@ -96,5 +133,40 @@ struct API {
             }
             cont.onTermination = { _ in task.cancel() }
         }
+    }
+
+    func live() async throws -> [Machine] {
+        struct R: Decodable { let machines: [Machine] }
+        return try JSONDecoder().decode(R.self, from: try await send("api/live", timeout: 20)).machines
+    }
+
+    /// Enlace Collab de la sala. Si la sala rotó, la pasarela responde 409 y el error es `stale_generation`.
+    func link(_ h: LiveHost) async throws -> String {
+        let data = try await send("api/live/\(h.machine)/\(h.instanceId)/link", method: "POST",
+                                  body: ["generation": .number(Double(h.generation))], timeout: 20)
+        guard let url = JSON.parse(data)?["url"]?.stringValue else { throw APIError(message: "Respuesta inválida") }
+        return url
+    }
+
+    func spawn(machine: String, cwd: String, model: String?, thinking: String?) async throws -> LiveHost {
+        var body: [String: JSON] = ["cwd": .string(cwd)]
+        if let model { body["model"] = .string(model) }
+        if let thinking { body["thinking"] = .string(thinking) }
+        struct R: Decodable { let host: LiveHost }
+        return try JSONDecoder().decode(R.self, from: try await send("api/live/\(machine)/spawn", method: "POST", body: .object(body), timeout: 40)).host
+    }
+
+    func closeLive(_ h: LiveHost) async throws {
+        _ = try await send("api/live/\(h.machine)/\(h.instanceId)/close", method: "POST", body: [:], timeout: 20)
+    }
+
+    func dirs(machine: String) async throws -> [String] {
+        struct R: Decodable { let dirs: [String] }
+        return try JSONDecoder().decode(R.self, from: try await send("api/machines/\(machine)/dirs", timeout: 20)).dirs
+    }
+
+    /// Avisa de que un chat está en primer plano; los errores no importan.
+    func presence(_ key: String) async {
+        _ = try? await send("api/presence", method: "POST", body: ["key": .string(key)], timeout: 10)
     }
 }

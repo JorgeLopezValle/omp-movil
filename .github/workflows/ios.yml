@@ -14,7 +14,9 @@ jobs:
       - name: Comprobar interfaz en iPhone simulado
         working-directory: ios
         run: |
-          python3 Smoke/fixture_server.py &
+          python3 -m venv smoke-venv
+          smoke-venv/bin/pip install --quiet websockets cryptography
+          smoke-venv/bin/python Smoke/fixture_server.py &
           FIXTURE_PID=$!
           trap 'kill "$FIXTURE_PID"' EXIT
           DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone 16")))')

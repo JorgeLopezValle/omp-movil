@@ -27,6 +27,25 @@ final class DesignSmokeTests: XCTestCase {
         }
     }
 
+    private func element(_ id: String) -> XCUIElement {
+        app.descendants(matching: .any)[id]
+    }
+
+    private func text(_ part: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    private func rowHas(_ row: XCUIElement, _ part: String) -> Bool {
+        row.label.contains(part) || row.descendants(matching: .staticText).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch.exists
+    }
+
+    private func openCode() {
+        let tab = element("tab.code")
+        XCTAssertTrue(tab.waitForExistence(timeout: 15))
+        tab.tap()
+        XCTAssertTrue(element("live.machine.servidor").waitForExistence(timeout: 10))
+    }
+
     private func reveal(_ element: XCUIElement, down: Bool = false) {
         for _ in 0..<8 {
             if element.exists && element.isHittable { return }
@@ -156,5 +175,67 @@ final class DesignSmokeTests: XCTestCase {
             XCTAssertFalse(app.buttons["dialog-cancel"].exists)
             app.terminate()
         }
+    }
+
+    func testCodeTabListsMachinesAndSessions() {
+        launch()
+        openCode()
+        XCTAssertTrue(element("live.machine.P1").exists)
+        XCTAssertTrue(element("live.machine.P2").exists)
+        let working = element("live.host.servidor.aaaaaaaaaaaaaaaa")
+        XCTAssertTrue(working.waitForExistence(timeout: 10))
+        XCTAssertTrue(rowHas(working, "Trabajando"))
+        let waiting = element("live.host.servidor.bbbbbbbbbbbbbbbb")
+        XCTAssertTrue(waiting.waitForExistence(timeout: 10))
+        XCTAssertTrue(rowHas(waiting, "Esperando tu decisión"))
+        shot("13-code-lista")
+    }
+
+    func testJoinSessionShowsHistoryAndEchoesPrompt() {
+        launch()
+        openCode()
+        let row = element("live.host.servidor.aaaaaaaaaaaaaaaa")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(text("Respuesta guardada en el PC").waitForExistence(timeout: 10))
+        let composer = element("chat-input")
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        composer.tap()
+        composer.typeText("prueba")
+        element("chat-send").tap()
+        XCTAssertTrue(text("Eco: prueba").waitForExistence(timeout: 10))
+        shot("14-code-chat")
+    }
+
+    func testJoinSessionAnswersApproval() {
+        launch()
+        openCode()
+        let row = element("live.host.servidor.bbbbbbbbbbbbbbbb")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let title = text("¿Permitir bash?")
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        shot("15-code-aprobacion")
+        app.buttons["Permitir"].tap()
+        XCTAssertTrue(title.waitForNonExistence(timeout: 10))
+    }
+
+    func testNewRemoteSessionOpensChat() {
+        launch()
+        openCode()
+        element("live.new").tap()
+        let machine = element("live.newsheet.machine.P1")
+        XCTAssertTrue(machine.waitForExistence(timeout: 10))
+        machine.tap()
+        let dir = element("live.newsheet.dir")
+        XCTAssertTrue(dir.waitForExistence(timeout: 10))
+        dir.tap()
+        if let current = dir.value as? String, !current.isEmpty, current != dir.placeholderValue {
+            dir.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        }
+        dir.typeText("/home/jorlo/proyectos")
+        shot("16-code-nueva")
+        element("live.newsheet.start").tap()
+        XCTAssertTrue(element("chat-input").waitForExistence(timeout: 15))
     }
 }
