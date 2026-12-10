@@ -103,7 +103,7 @@ struct SettingsView: View {
                         fieldLayout {
                             Text("URL").frame(minWidth: 64, alignment: .leading)
                             TextField(defaultServer, text: $draftServer)
-                                .font(.subheadline.monospaced())
+                                .font(.claudeMono(.subheadline))
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
@@ -121,7 +121,7 @@ struct SettingsView: View {
                                         SecureField("Token", text: $draftToken)
                                     }
                                 }
-                                .font(.subheadline.monospaced())
+                                .font(.claudeMono(.subheadline))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .privacySensitive()
@@ -140,7 +140,7 @@ struct SettingsView: View {
                     }
                     .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     Text("La URL del servidor omp de casa, con su puerto. El token es OMP_MOVIL_TOKEN de ~/.config/omp-movil/env en el servidor. Fuera de casa necesitas la VPN. Los cambios se aplican al guardar.")
-                        .font(.footnote)
+                        .font(.claude(.footnote))
                         .foregroundStyle(Color.omp.texto3)
                         .padding(.horizontal, 16)
                 }
@@ -152,9 +152,9 @@ struct SettingsView: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(testing ? "Conectando…" : connected ? "Conectado" : connectionError != nil ? "Sin conexión" : "Conexión sin comprobar")
-                                .font(.callout)
+                                .font(.claude(.callout))
                             if let connectionError {
-                                Text(connectionError).font(.footnote).foregroundStyle(Color.omp.texto2)
+                                Text(connectionError).font(.claude(.footnote)).foregroundStyle(Color.omp.texto2)
                             }
                         }
                         Spacer(minLength: 0)
@@ -191,7 +191,7 @@ struct SettingsView: View {
         .safeAreaInset(edge: .bottom) {
             Button { save() } label: {
                 Text("Guardar y conectar")
-                    .font(.body.weight(.semibold))
+                    .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .foregroundStyle(Color.omp.sobreAcento)
                     .background(Color.omp.acento, in: Capsule())
@@ -217,7 +217,7 @@ struct SettingsView: View {
         ForEach(["system", "dark", "light"], id: \.self) { value in
             Button { draftAppearance = value } label: {
                 Text(value == "system" ? "Sistema" : value == "dark" ? "Oscuro" : "Claro")
-                    .font(.subheadline.weight(draftAppearance == value ? .semibold : .regular))
+                    .font(.claude(.subheadline).weight(draftAppearance == value ? .semibold : .regular))
                     .foregroundStyle(Color.omp.texto)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .padding(.horizontal, 8)
@@ -231,7 +231,7 @@ struct SettingsView: View {
     }
 
     private func sectionHeading(_ title: String) -> some View {
-        Text(title).font(.footnote.weight(.semibold)).foregroundStyle(Color.omp.texto3)
+        Text(title).font(.claude(.footnote).weight(.semibold)).foregroundStyle(Color.omp.texto3)
             .padding(.horizontal, 16)
             .accessibilityAddTraits(.isHeader)
     }
@@ -337,7 +337,7 @@ struct SessionListView: View {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(groups, id: \.title) { group in
                                 Text(group.title)
-                                    .font(.footnote.weight(.semibold))
+                                    .font(.claude(.footnote).weight(.semibold))
                                     .foregroundStyle(Color.omp.texto3)
                                     .padding(.horizontal, 4)
                                     .padding(.top, 16)
@@ -437,10 +437,10 @@ struct SessionListView: View {
     private var emptyView: some View {
         VStack(spacing: 12) {
             Image(systemName: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass")
-                .font(.largeTitle).foregroundStyle(Color.omp.acento).accessibilityHidden(true)
-            Text(query.isEmpty ? "Sin conversaciones" : "Sin resultados").font(.title2.bold())
+                .font(.claude(.largeTitle)).foregroundStyle(Color.omp.acento).accessibilityHidden(true)
+            Text(query.isEmpty ? "Sin conversaciones" : "Sin resultados").font(.claude(.title2).bold())
             Text(query.isEmpty ? "Crea una conversación para empezar a trabajar con omp." : "Prueba con otro título o carpeta.")
-                .font(.subheadline).foregroundStyle(Color.omp.texto2)
+                .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
             if query.isEmpty {
                 Button("Nueva conversación") { showNew = true }
                     .frame(minHeight: 44)
@@ -455,20 +455,20 @@ struct SessionListView: View {
     private func offlineView(_ message: String) -> some View {
         VStack(spacing: 12) {
             Image(systemName: "wifi.slash")
-                .font(.system(size: 40))
+                .font(.claude(size: 40))
                 .foregroundStyle(Color.omp.acento)
                 .frame(width: 88, height: 88)
                 .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
                 .padding(.bottom, 8)
                 .accessibilityHidden(true)
-            Text("Sin conexión").font(.title2.bold())
+            Text("Estás sin conexión").font(.claude(.title2).bold())
             Text("No llego a tu servidor. Conéctate al wifi de casa o activa la VPN y vuelve a intentarlo.")
-                .font(.subheadline).foregroundStyle(Color.omp.texto2)
+                .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
             Text(api.base.absoluteString)
-                .font(.caption.monospaced()).foregroundStyle(Color.omp.texto2)
+                .font(.claudeMono(.caption)).foregroundStyle(Color.omp.texto2)
                 .padding(.horizontal, 12).padding(.vertical, 6)
                 .background(Color.omp.superficie, in: Capsule())
-            Text(message).font(.footnote).foregroundStyle(Color.omp.texto3)
+            Text(message).font(.claude(.footnote)).foregroundStyle(Color.omp.texto3)
                 .textSelection(.enabled)
             Button { Task { await load() } } label: {
                 HStack(spacing: 8) {
@@ -476,7 +476,7 @@ struct SessionListView: View {
                     else { Image(systemName: "arrow.clockwise") }
                     Text(loading ? "Conectando…" : "Reintentar")
                 }
-                .font(.body.weight(.semibold))
+                .font(.claude(.body).weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .foregroundStyle(Color.omp.sobreAcento)
                 .background(Color.omp.acento, in: Capsule())
@@ -486,7 +486,7 @@ struct SessionListView: View {
             .accessibilityIdentifier("sessions.retry")
             .padding(.top, 12)
             Button { showSettings = true } label: {
-                Text("Ajustes del servidor").font(.body.weight(.semibold))
+                Text("Ajustes del servidor").font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .background(Color.omp.elevada, in: Capsule())
             }
@@ -494,7 +494,7 @@ struct SessionListView: View {
             .accessibilityIdentifier("sessions.offlineSettings")
             if let lastConnected {
                 Text("Última conexión \(lastConnected.formatted(.relative(presentation: .named)))")
-                    .font(.footnote).foregroundStyle(Color.omp.texto3).padding(.top, 8)
+                    .font(.claude(.footnote)).foregroundStyle(Color.omp.texto3).padding(.top, 8)
             }
         }
         .multilineTextAlignment(.center)
@@ -506,8 +506,8 @@ struct SessionListView: View {
     private func connectionBanner(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Sin conexión · mostrando la última lista", systemImage: "wifi.slash")
-                .font(.footnote.weight(.semibold)).foregroundStyle(Color.omp.aviso)
-            Text(message).font(.footnote).foregroundStyle(Color.omp.texto2)
+                .font(.claude(.footnote).weight(.semibold)).foregroundStyle(Color.omp.aviso)
+            Text(message).font(.claude(.footnote)).foregroundStyle(Color.omp.texto2)
             HStack {
                 Button("Reintentar") { Task { await load() } }.disabled(loading)
                 Spacer()
@@ -540,7 +540,7 @@ struct SessionRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var status: String {
-        if s.busy { return "Trabajando…" }
+        if s.busy { return "Trabajando" }
         if s.external { return "Abierta también en el PC" }
         return s.live ? "Proceso vivo" : ""
     }
@@ -563,22 +563,22 @@ struct SessionRow: View {
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(s.displayTitle)
-                    .font(.callout.weight(.semibold))
+                    .font(.claude(.callout).weight(.semibold))
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                     .foregroundStyle(Color.omp.texto)
-                (Text(s.folder).font(.caption.monospaced())
-                    + Text(" · \(s.date.formatted(.relative(presentation: .named)))").font(.footnote))
+                (Text(s.folder).font(.claudeMono(.caption))
+                    + Text(" · \(s.date.formatted(.relative(presentation: .named)))").font(.claude(.footnote)))
                     .foregroundStyle(Color.omp.texto2)
                     .fixedSize(horizontal: false, vertical: true)
                 if s.busy || s.external {
                     Text(status)
-                        .font(.caption.weight(.semibold))
+                        .font(.claude(.caption).weight(.semibold))
                         .foregroundStyle(s.busy ? Color.omp.acentoTexto : Color.omp.aviso)
                         .padding(.horizontal, 9).padding(.vertical, 4)
                         .background(s.busy ? Color.omp.veloAcento : Color.omp.aviso.opacity(0.14), in: Capsule())
                         .padding(.top, 4)
                 } else if s.live {
-                    Text("Proceso vivo").font(.caption).foregroundStyle(Color.omp.exito)
+                    Text("Proceso vivo").font(.claude(.caption)).foregroundStyle(Color.omp.exito)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -615,13 +615,13 @@ struct NewSessionView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Carpeta de trabajo")
-                        .font(.footnote.weight(.semibold)).foregroundStyle(Color.omp.texto3)
+                        .font(.claude(.footnote).weight(.semibold)).foregroundStyle(Color.omp.texto3)
                         .padding(.horizontal, 16).padding(.top, 16)
                         .accessibilityAddTraits(.isHeader)
                     HStack(spacing: 10) {
                         Image(systemName: "folder").foregroundStyle(Color.omp.acento).accessibilityHidden(true)
                         TextField("Ruta en el servidor", text: $cwd, axis: .vertical)
-                            .font(.subheadline.monospaced())
+                            .font(.claudeMono(.subheadline))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .focused($folderFocused)
@@ -646,10 +646,10 @@ struct NewSessionView: View {
                     }
                     .disabled(creating)
                     Text("Ruta en el servidor. omp se abre en esa carpeta y el agente trabaja dentro de ella.")
-                        .font(.footnote).foregroundStyle(Color.omp.texto3).padding(.horizontal, 16)
+                        .font(.claude(.footnote)).foregroundStyle(Color.omp.texto3).padding(.horizontal, 16)
 
                     if !recent.isEmpty {
-                        Text("Recientes").font(.footnote.weight(.semibold)).foregroundStyle(Color.omp.texto3)
+                        Text("Recientes").font(.claude(.footnote).weight(.semibold)).foregroundStyle(Color.omp.texto3)
                             .padding(.horizontal, 16).padding(.top, 16)
                             .accessibilityAddTraits(.isHeader)
                         VStack(spacing: 0) {
@@ -666,8 +666,8 @@ struct NewSessionView: View {
                                             .accessibilityHidden(true)
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text((folder as NSString).lastPathComponent)
-                                                .font(.callout.weight(.semibold)).foregroundStyle(Color.omp.texto)
-                                            Text(folder).font(.caption.monospaced()).foregroundStyle(Color.omp.texto2)
+                                                .font(.claude(.callout).weight(.semibold)).foregroundStyle(Color.omp.texto)
+                                            Text(folder).font(.claudeMono(.caption)).foregroundStyle(Color.omp.texto2)
                                                 .fixedSize(horizontal: false, vertical: true)
                                         }
                                         Spacer(minLength: 0)
@@ -690,7 +690,7 @@ struct NewSessionView: View {
                     }
                     if let error {
                         Label(error, systemImage: "exclamationmark.circle")
-                            .font(.footnote).foregroundStyle(Color.omp.error)
+                            .font(.claude(.footnote)).foregroundStyle(Color.omp.error)
                             .padding(.top, 12)
                             .accessibilityIdentifier("newSession.error")
                     }
@@ -704,7 +704,7 @@ struct NewSessionView: View {
                         if creating { ProgressView().tint(.omp.sobreAcento) }
                         Text(creating ? "Creando conversación…" : "Crear conversación")
                     }
-                    .font(.body.weight(.semibold))
+                    .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .foregroundStyle(Color.omp.sobreAcento)
                     .background(Color.omp.acento, in: Capsule())
@@ -828,7 +828,7 @@ struct LiveListView: View {
             List {
                 if let error {
                     Label(error, systemImage: "wifi.slash")
-                        .font(.footnote).foregroundStyle(Color.omp.aviso)
+                        .font(.claude(.footnote)).foregroundStyle(Color.omp.aviso)
                         .listRowBackground(Color.omp.superficie)
                         .accessibilityIdentifier("live.error")
                 }
@@ -848,7 +848,7 @@ struct LiveListView: View {
                                     }
                             }
                         } else if let e = machine.error {
-                            Text(e).font(.footnote).foregroundStyle(Color.omp.texto3)
+                            Text(e).font(.claude(.footnote)).foregroundStyle(Color.omp.texto3)
                                 .listRowBackground(Color.omp.superficie)
                         }
                     } header: {
@@ -866,9 +866,9 @@ struct LiveListView: View {
     private func machineHeader(_ m: Machine) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "desktopcomputer").foregroundStyle(Color.omp.texto2)
-            Text(m.name).font(.subheadline.weight(.semibold)).foregroundStyle(Color.omp.texto)
+            Text(m.name).font(.claude(.subheadline).weight(.semibold)).foregroundStyle(Color.omp.texto)
             Circle().fill(m.online ? Color.omp.exito : Color.omp.texto3).frame(width: 8, height: 8)
-            if !m.online { Text("Sin conexión").font(.footnote).foregroundStyle(Color.omp.texto3) }
+            if !m.online { Text("Sin conexión").font(.claude(.footnote)).foregroundStyle(Color.omp.texto3) }
         }
         .textCase(nil)
         .accessibilityElement(children: .combine)
@@ -878,11 +878,11 @@ struct LiveListView: View {
 
     private var emptyHelp: some View {
         VStack(spacing: 10) {
-            Image(systemName: "laptopcomputer").font(.largeTitle).foregroundStyle(Color.omp.acento)
+            Image(systemName: "laptopcomputer").font(.claude(.largeTitle)).foregroundStyle(Color.omp.acento)
                 .accessibilityHidden(true)
-            Text("Sin sesiones abiertas").font(.title3.bold())
+            Text("Sin sesiones abiertas").font(.claude(.title3).bold())
             Text("Abre omp en tu ordenador con collab.autoStart=control y aparecerá aquí. También puedes iniciar una desde el botón +.")
-                .font(.subheadline).foregroundStyle(Color.omp.texto2)
+                .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
@@ -937,29 +937,29 @@ struct LiveRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(h.displayTitle)
-                        .font(.callout.weight(.semibold))
+                        .font(.claude(.callout).weight(.semibold))
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                         .foregroundStyle(Color.omp.texto)
                     Spacer(minLength: 0)
                     if h.participants > 1 {
                         Label("\(h.participants)", systemImage: "person.2.fill")
-                            .font(.caption.weight(.semibold)).foregroundStyle(Color.omp.texto2)
+                            .font(.claude(.caption).weight(.semibold)).foregroundStyle(Color.omp.texto2)
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(Color.omp.elevada, in: Capsule())
                     }
                 }
                 Text(shortPath(h.cwd) + (h.model.map { " · \($0.id)" } ?? ""))
-                    .font(.caption.monospaced()).foregroundStyle(Color.omp.texto2)
+                    .font(.claudeMono(.caption)).foregroundStyle(Color.omp.texto2)
                     .fixedSize(horizontal: false, vertical: true)
                 if h.inputRequired {
                     Text(status)
-                        .font(.caption.weight(.semibold)).foregroundStyle(Color.omp.aviso)
+                        .font(.claude(.caption).weight(.semibold)).foregroundStyle(Color.omp.aviso)
                         .padding(.horizontal, 9).padding(.vertical, 4)
                         .background(Color.omp.aviso.opacity(0.14), in: Capsule())
                         .padding(.top, 2)
                 } else {
                     Text(status)
-                        .font(.caption)
+                        .font(.claude(.caption))
                         .foregroundStyle(h.busy == true ? Color.omp.acentoTexto : Color.omp.texto2)
                 }
             }
@@ -995,7 +995,7 @@ struct NewLiveSessionView: View {
     private var canStart: Bool { !starting && !machine.isEmpty && !trimmedCwd.isEmpty }
 
     private func heading(_ title: String) -> some View {
-        Text(title).font(.footnote.weight(.semibold)).foregroundStyle(Color.omp.texto3)
+        Text(title).font(.claude(.footnote).weight(.semibold)).foregroundStyle(Color.omp.texto3)
             .padding(.horizontal, 16).padding(.top, 16)
             .accessibilityAddTraits(.isHeader)
     }
@@ -1018,7 +1018,7 @@ struct NewLiveSessionView: View {
                                 ForEach(machines) { m in
                                     Button { machine = m.name } label: {
                                         Label(m.name, systemImage: "desktopcomputer")
-                                            .font(.subheadline.weight(.semibold))
+                                            .font(.claude(.subheadline).weight(.semibold))
                                             .padding(.horizontal, 14).frame(minHeight: 44)
                                             .foregroundStyle(machine == m.name ? Color.omp.sobreAcento : Color.omp.texto)
                                             .background(machine == m.name ? Color.omp.acento : Color.omp.elevada, in: Capsule())
@@ -1037,7 +1037,7 @@ struct NewLiveSessionView: View {
                         HStack(spacing: 10) {
                             Image(systemName: "folder").foregroundStyle(Color.omp.acento).accessibilityHidden(true)
                             TextField("Ruta en \(machine)", text: $cwd, axis: .vertical)
-                                .font(.subheadline.monospaced())
+                                .font(.claudeMono(.subheadline))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .accessibilityLabel("Carpeta de trabajo")
@@ -1052,7 +1052,7 @@ struct NewLiveSessionView: View {
                                 if dir != dirs.first { Divider().overlay(Color.omp.separador).padding(.leading, 16) }
                                 Button { cwd = dir } label: {
                                     HStack(spacing: 12) {
-                                        Text(shortPath(dir)).font(.caption.monospaced()).foregroundStyle(Color.omp.texto)
+                                        Text(shortPath(dir)).font(.claudeMono(.caption)).foregroundStyle(Color.omp.texto)
                                             .fixedSize(horizontal: false, vertical: true)
                                         Spacer(minLength: 0)
                                         if dir == cwd { Image(systemName: "checkmark").foregroundStyle(Color.omp.acento) }
@@ -1073,7 +1073,7 @@ struct NewLiveSessionView: View {
                     heading("Modelo (opcional)")
                     field {
                         TextField("proveedor/modelo · vacío = por defecto", text: $model)
-                            .font(.subheadline.monospaced())
+                            .font(.claudeMono(.subheadline))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .padding(.vertical, 14)
@@ -1093,7 +1093,7 @@ struct NewLiveSessionView: View {
                     .disabled(starting)
                     if let error {
                         Label(error, systemImage: "exclamationmark.circle")
-                            .font(.footnote).foregroundStyle(Color.omp.error)
+                            .font(.claude(.footnote)).foregroundStyle(Color.omp.error)
                             .padding(.top, 12)
                             .accessibilityIdentifier("live.newsheet.error")
                     }
@@ -1107,7 +1107,7 @@ struct NewLiveSessionView: View {
                         if starting { ProgressView().tint(.omp.sobreAcento) }
                         Text(starting ? "Iniciando…" : "Iniciar")
                     }
-                    .font(.body.weight(.semibold))
+                    .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .foregroundStyle(Color.omp.sobreAcento)
                     .background(Color.omp.acento, in: Capsule())

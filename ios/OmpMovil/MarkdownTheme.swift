@@ -4,11 +4,12 @@ import SwiftUI
 extension Theme {
     static let omp = Theme()
         .text {
+            FontFamily(.custom(Font.serifName))
             ForegroundColor(Color.omp.texto)
             FontSize(16)
         }
         .code {
-            FontFamilyVariant(.monospaced)
+            FontFamily(.custom(Font.monoName))
             FontSize(.em(0.88))
             ForegroundColor(Color.omp.acentoTexto)
             BackgroundColor(Color.omp.elevada)
@@ -78,7 +79,7 @@ private struct OmpCodeBlock: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(configuration.language ?? "código")
-                    .font(.caption.monospaced())
+                    .font(.claudeMono(.caption))
                     .foregroundStyle(Color.omp.texto3)
                 Spacer()
                 Button {
@@ -86,7 +87,7 @@ private struct OmpCodeBlock: View {
                     copied = true
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 13))
+                        .font(.claude(size: 13))
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
@@ -102,7 +103,7 @@ private struct OmpCodeBlock: View {
                 configuration.label
                     .relativeLineSpacing(.em(0.4))
                     .markdownTextStyle {
-                        FontFamilyVariant(.monospaced)
+                        FontFamily(.custom(Font.monoName))
                         FontSize(.em(0.78))
                     }
                     .fixedSize(horizontal: true, vertical: false)

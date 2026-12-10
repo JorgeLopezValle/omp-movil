@@ -43,7 +43,7 @@ struct ChatScreen: View {
                 LazyVStack(alignment: .leading, spacing: 20) {
                     if model.hiddenCount > 0 {
                         Label("\(model.hiddenCount) mensajes anteriores no se muestran", systemImage: "arrow.up")
-                            .font(.system(size: 13))
+                            .font(.claude(size: 13))
                             .foregroundStyle(Color.omp.texto2)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
@@ -55,13 +55,8 @@ struct ChatScreen: View {
                     }
                     if model.busy {
                         HStack(spacing: 8) {
-                            HStack(spacing: 4) {
-                                ForEach(0..<3) { index in
-                                    Circle().fill(Color.omp.acento.opacity(1 - Double(index) * 0.3))
-                                        .frame(width: 6, height: 6)
-                                }
-                            }
-                            Text("Trabajando…").font(.system(size: 14)).foregroundStyle(Color.omp.texto2)
+                            SparkMark(size: 20, working: true)
+                            Text("Trabajando").font(.claude(size: 14)).foregroundStyle(Color.omp.texto2)
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("chat-working")
@@ -81,7 +76,7 @@ struct ChatScreen: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+                    Text(title).font(.claude(.callout).weight(.semibold)).lineLimit(1)
                     HStack(spacing: 4) {
                         if let machine = model.host?.machine { Text(machine) }
                         if model.host != nil && !model.model.name.isEmpty { Text("·") }
@@ -93,7 +88,7 @@ struct ChatScreen: View {
                                 .accessibilityLabel("Conexión perdida")
                         }
                     }
-                    .font(.caption).foregroundStyle(Color.omp.texto2).lineLimit(1)
+                    .font(.claude(.caption)).foregroundStyle(Color.omp.texto2).lineLimit(1)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { menu }
@@ -159,7 +154,7 @@ struct ChatScreen: View {
             }
         } label: {
             Image(systemName: "ellipsis.circle")
-                .font(.system(size: 24))
+                .font(.claude(size: 24))
                 .foregroundStyle(Color.omp.acento)
         }
         .buttonStyle(.borderless)
@@ -172,13 +167,13 @@ struct ChatScreen: View {
             if !model.queued.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("EN COLA · \(model.queued.count)")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.claude(size: 11, weight: .semibold))
                         .tracking(0.4)
                         .foregroundStyle(Color.omp.texto3)
                         .padding(.top, 10)
                     ForEach(Array(model.queued.enumerated()), id: \.offset) { _, queued in
                         Label(queued, systemImage: "clock")
-                            .font(.system(size: 14))
+                            .font(.claude(size: 14))
                             .foregroundStyle(Color.omp.texto2)
                             .lineLimit(1)
                             .frame(minHeight: 36, alignment: .leading)
@@ -202,7 +197,7 @@ struct ChatScreen: View {
                                     .overlay(alignment: .topTrailing) {
                                         Button { images.remove(at: index) } label: {
                                             Image(systemName: "xmark")
-                                                .font(.system(size: 10, weight: .bold))
+                                                .font(.claude(size: 10, weight: .bold))
                                                 .foregroundStyle(.white)
                                                 .frame(width: 24, height: 24)
                                                 .background(.black, in: Circle())
@@ -223,7 +218,7 @@ struct ChatScreen: View {
             HStack(alignment: .bottom, spacing: 8) {
                 PhotosPicker(selection: $picks, maxSelectionCount: 6, matching: .images) {
                     Image(systemName: "photo.on.rectangle")
-                        .font(.system(size: 20))
+                        .font(.claude(size: 20))
                         .foregroundStyle(Color.omp.acentoTexto)
                         .frame(width: 40, height: 40)
                         .background(Color.omp.elevada, in: Circle())
@@ -233,7 +228,7 @@ struct ChatScreen: View {
                 .accessibilityIdentifier("chat-photos")
                 HStack(alignment: .bottom, spacing: 6) {
                     TextField(model.busy ? "Corregir sobre la marcha…" : "Escribe a omp…", text: $draft, axis: .vertical)
-                        .font(.callout)
+                        .font(.claude(.callout))
                         .lineLimit(1...6)
                         .padding(.vertical, 9)
                         .accessibilityLabel("Mensaje")
@@ -246,17 +241,17 @@ struct ChatScreen: View {
                         }
                     } label: {
                         Image(systemName: shouldStop ? "stop.fill" : "arrow.up")
-                            .font(.system(size: shouldStop ? 12 : 15, weight: .bold))
-                            .foregroundStyle(shouldStop ? Color.white : Color.omp.sobreAcento)
+                            .font(.claude(size: shouldStop ? 12 : 15, weight: .bold))
+                            .foregroundStyle(Color.white)
                             .frame(width: 30, height: 30)
-                            .background(shouldStop ? Color.omp.parar : Color.omp.acento, in: Circle())
+                            .background(shouldStop ? Color.omp.parar : Color.omp.marca, in: Circle())
                     }
                     .frame(width: 44, height: 44)
                     .buttonStyle(.plain)
                     .disabled(!shouldStop && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty)
                     .opacity(!shouldStop && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty ? 0.45 : 1)
                     .padding(.vertical, 5)
-                    .accessibilityLabel(shouldStop ? "Parar al agente" : "Enviar")
+                    .accessibilityLabel(shouldStop ? "Detener" : "Enviar")
                     .accessibilityIdentifier(shouldStop ? "chat-stop" : "chat-send")
                 }
                 .padding(.leading, 14)
@@ -358,7 +353,7 @@ struct MessageView: View {
                             Text(block.text).textSelection(.enabled)
                         }
                     }
-                    .font(.callout)
+                    .font(.claude(.callout))
                     .foregroundStyle(Color.omp.texto)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -384,7 +379,7 @@ struct MessageView: View {
                 }
                 if let error = msg.error {
                     Label(error, systemImage: error == "Interrumpido" ? "xmark" : "exclamationmark.circle")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.claude(size: 13, weight: .semibold))
                         .foregroundStyle(Color.omp.error)
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .background(Color.omp.error.opacity(0.12), in: Capsule())
@@ -395,7 +390,7 @@ struct MessageView: View {
             HStack(spacing: 10) {
                 Rectangle().fill(Color.omp.separador).frame(height: 1)
                 Label(msg.blocks.first?.text ?? "", systemImage: "arrow.down.right.and.arrow.up.left")
-                    .font(.system(size: 12))
+                    .font(.claude(size: 12))
                     .foregroundStyle(Color.omp.texto3)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -421,9 +416,9 @@ struct BlockView: View {
                     Button { withAnimation(.snappy) { thinkingExpanded.toggle() } } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.claude(size: 11, weight: .semibold))
                                 .rotationEffect(.degrees(thinkingExpanded ? 90 : 0))
-                            Text("Razonamiento").font(.footnote)
+                            Text("Razonamiento").font(.claude(.footnote))
                         }
                         .foregroundStyle(Color.omp.texto3)
                         .frame(minHeight: 44)
@@ -434,7 +429,7 @@ struct BlockView: View {
                     .accessibilityIdentifier("chat-reasoning")
                     if thinkingExpanded {
                         Text(block.text)
-                            .font(.footnote)
+                            .font(.claude(.footnote))
                             .foregroundStyle(Color.omp.texto2)
                             .textSelection(.enabled)
                             .padding(.leading, 12)
@@ -461,7 +456,7 @@ struct Base64Image: View {
                 .clipShape(RoundedRectangle(cornerRadius: 18))
                 .accessibilityLabel("Imagen adjunta")
         } else {
-            Label("Imagen", systemImage: "photo").font(.caption)
+            Label("Imagen", systemImage: "photo").font(.claude(.caption))
         }
     }
 }

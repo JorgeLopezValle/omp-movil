@@ -86,7 +86,7 @@ struct ModelPicker: View {
     private func modelGroup(_ provider: String, models: [ModelInfo]) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(provider)
-                .font(.system(.caption, design: .monospaced))
+                .font(.claudeMono(.caption))
                 .foregroundStyle(Color.omp.texto3)
                 .padding(.horizontal, 16)
                 .accessibilityAddTraits(.isHeader)
@@ -103,16 +103,16 @@ struct ModelPicker: View {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name)
-                                    .font(.body.weight(selected ? .semibold : .regular))
+                                    .font(.claude(.body).weight(selected ? .semibold : .regular))
                                     .foregroundStyle(Color.omp.texto)
                                 Text(item.id)
-                                    .font(.system(.caption, design: .monospaced))
+                                    .font(.claudeMono(.caption))
                                     .foregroundStyle(Color.omp.texto2)
                             }
                             Spacer(minLength: 0)
                             if selected {
                                 Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
+                                    .font(.claude(.body).weight(.semibold))
                                     .foregroundStyle(Color.omp.acentoTexto)
                                     .accessibilityHidden(true)
                             }
@@ -206,9 +206,9 @@ struct DialogSheet: View {
                 if method == "ask" {
                     ToolbarItem(placement: .principal) {
                         VStack(spacing: 1) {
-                            Text("El agente pregunta").font(.headline)
+                            Text("El agente pregunta").font(.claude(.headline))
                             Text("\(questions.count) \(questions.count == 1 ? "pregunta" : "preguntas")")
-                                .font(.caption)
+                                .font(.claude(.caption))
                                 .foregroundStyle(Color.omp.texto2)
                         }
                         .accessibilityElement(children: .combine)
@@ -239,7 +239,7 @@ struct DialogSheet: View {
         if method == "select" || method == "ask",
            let title = req["title"]?.stringValue, !title.isEmpty {
             Text(title)
-                .font(.system(size: 19, weight: .bold))
+                .font(.claude(size: 19, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
         }
         switch method {
@@ -248,16 +248,16 @@ struct DialogSheet: View {
         case "confirm":
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 24))
+                    .font(.claude(size: 24))
                     .foregroundStyle(Color.omp.aviso)
                     .frame(width: 48, height: 48)
                     .background(Color.omp.aviso.opacity(0.16), in: RoundedRectangle(cornerRadius: 16))
                     .accessibilityHidden(true)
                 if let title = req["title"]?.stringValue, !title.isEmpty {
-                    Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(title).font(.claude(.headline)).accessibilityAddTraits(.isHeader)
                 }
                 if let message = req["message"]?.stringValue {
-                    Text(message).font(.subheadline).foregroundStyle(Color.omp.texto2)
+                    Text(message).font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
                 }
             }
             .multilineTextAlignment(.center)
@@ -291,10 +291,10 @@ struct DialogSheet: View {
                     Button { Task { await model.respond(["value": .string(option)]) } } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(option)
-                                .font(.system(.body, design: .monospaced))
+                                .font(.claudeMono(.body))
                                 .foregroundStyle(Color.omp.texto)
                             if index < details.count, let detail = details[index]["description"]?.stringValue {
-                                Text(detail).font(.caption).foregroundStyle(Color.omp.texto2)
+                                Text(detail).font(.claude(.caption)).foregroundStyle(Color.omp.texto2)
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
@@ -308,7 +308,7 @@ struct DialogSheet: View {
             }
             .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 20))
             Text("Tocar una opción la envía al momento.")
-                .font(.caption)
+                .font(.claude(.caption))
                 .foregroundStyle(Color.omp.texto3)
                 .padding(.horizontal, 16)
         }
@@ -317,7 +317,7 @@ struct DialogSheet: View {
     private var textInput: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let message = req["message"]?.stringValue, !message.isEmpty {
-                Text(message).font(.subheadline).foregroundStyle(Color.omp.texto2)
+                Text(message).font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
             }
             if method == "editor" {
                 ZStack(alignment: .topLeading) {
@@ -335,11 +335,11 @@ struct DialogSheet: View {
                         .accessibilityLabel(req["title"]?.stringValue ?? "Texto")
                         .accessibilityIdentifier("dialog-editor")
                 }
-                .font(.system(.subheadline, design: .monospaced))
+                .font(.claudeMono(.subheadline))
                 .padding(12)
                 .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 20))
                 Text("\(text.components(separatedBy: .newlines).count) líneas · \(text.count) caracteres")
-                    .font(.system(.caption, design: .monospaced))
+                    .font(.claudeMono(.caption))
                     .foregroundStyle(Color.omp.texto3)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.horizontal, 8)
@@ -363,7 +363,7 @@ struct DialogSheet: View {
                             Text(question.header ?? "Pregunta \(index + 1)")
                             if answered(question) { Image(systemName: "checkmark").accessibilityHidden(true) }
                         }
-                        .font(.caption.weight(.semibold))
+                        .font(.claude(.caption).weight(.semibold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
                         .foregroundStyle(answered(question) ? Color.omp.sobreAcento : Color.omp.acentoTexto)
@@ -384,17 +384,17 @@ struct DialogSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             if let header = question.header, !header.isEmpty {
                 Text(header)
-                    .font(.caption.weight(.semibold))
+                    .font(.claude(.caption).weight(.semibold))
                     .foregroundStyle(Color.omp.acentoTexto)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(Color.omp.veloAcento, in: Capsule())
             }
             Text(question.question)
-                .font(.system(size: 19, weight: .bold))
+                .font(.claude(size: 19, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
             Text(question.multi ? "Elige todas las que quieras" : "Elige una")
-                .font(.caption)
+                .font(.claude(.caption))
                 .foregroundStyle(Color.omp.texto3)
                 .padding(.bottom, 4)
             ForEach(Array(question.options.enumerated()), id: \.offset) { index, option in
@@ -429,7 +429,7 @@ struct DialogSheet: View {
                     if selected {
                         if question.multi {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 13, weight: .bold))
+                                .font(.claude(size: 13, weight: .bold))
                                 .foregroundStyle(Color.omp.sobreAcento)
                         } else {
                             Circle().fill(Color.omp.sobreAcento).frame(width: 8, height: 8)
@@ -440,10 +440,10 @@ struct DialogSheet: View {
                 .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(label).font(.body.weight(.semibold))
+                        Text(label).font(.claude(.body).weight(.semibold))
                         if question.recommended == index {
                             Text("Recomendada")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.claude(size: 11, weight: .semibold))
                                 .foregroundStyle(Color.omp.exito)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
@@ -451,7 +451,7 @@ struct DialogSheet: View {
                         }
                     }
                     if let detail, !detail.isEmpty {
-                        Text(detail).font(.subheadline).foregroundStyle(Color.omp.texto2)
+                        Text(detail).font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -483,7 +483,7 @@ struct DialogSheet: View {
                     HStack(spacing: 8) {
                         Button { Task { await model.respond(["confirmed": false]) } } label: {
                             Text("No")
-                                .font(.body.weight(.semibold))
+                                .font(.claude(.body).weight(.semibold))
                                 .frame(maxWidth: .infinity, minHeight: 48)
                                 .foregroundStyle(Color.omp.texto)
                                 .background(Color.omp.elevada, in: Capsule())
@@ -514,7 +514,7 @@ struct DialogSheet: View {
 
     private func primaryLabel(_ title: String) -> some View {
         Text(title)
-            .font(.body.weight(.semibold))
+            .font(.claude(.body).weight(.semibold))
             .frame(maxWidth: .infinity, minHeight: 52)
             .foregroundStyle(Color.omp.sobreAcento)
             .background(Color.omp.acento, in: Capsule())

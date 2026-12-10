@@ -38,22 +38,22 @@ struct ToolGroupView: View {
                 Button { withAnimation(.snappy) { expanded.toggle() } } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "terminal")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.claude(size: 13, weight: .semibold))
                             .foregroundStyle(Color.omp.acento)
                             .frame(width: 26, height: 26)
                             .background(Color.omp.veloAcento, in: Circle())
                         Text("\(entries.count) herramientas")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.claude(size: 14, weight: .semibold))
                             .foregroundStyle(Color.omp.texto)
                             .fixedSize(horizontal: true, vertical: false)
                         if errors > 0 {
                             Text("\(errors) con error")
-                                .font(.system(size: 12))
+                                .font(.claude(size: 12))
                                 .foregroundStyle(Color.omp.error)
                                 .lineLimit(1)
                         } else if !expanded {
                             Text(entries.map(\.name).joined(separator: " · "))
-                                .font(.system(size: 12, design: .monospaced))
+                                .font(.claudeMono(size: 12))
                                 .foregroundStyle(Color.omp.texto3)
                                 .lineLimit(1)
                         }
@@ -66,7 +66,7 @@ struct ToolGroupView: View {
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                             .foregroundStyle(Color.omp.texto3)
                     }
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.claude(size: 13, weight: .semibold))
                     .padding(.horizontal, 12)
                     .frame(minHeight: 46)
                     .contentShape(Rectangle())
@@ -112,17 +112,17 @@ private struct ToolRow: View {
                 HStack(spacing: 10) {
                     statusIcon.frame(width: 16)
                     Text(entry.name)
-                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                        .font(.claudeMono(size: 13, weight: .semibold))
                         .foregroundStyle(Color.omp.acentoTexto)
                     if let summary = entry.summary {
                         Text(summary)
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.claudeMono(size: 12))
                             .foregroundStyle(Color.omp.texto2)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.claude(size: 11, weight: .semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                         .foregroundStyle(Color.omp.texto3)
                 }
@@ -143,12 +143,12 @@ private struct ToolRow: View {
                             ToolTextPreview(title: "Salida", text: state.output, isError: state.isError)
                         } else {
                             Text(state.running ? "Esperando salida…" : "Sin salida")
-                                .font(.caption)
+                                .font(.claude(.caption))
                                 .foregroundStyle(Color.omp.texto3)
                         }
                     } else {
                         Text("Sin resultado disponible")
-                            .font(.caption)
+                            .font(.claude(.caption))
                             .foregroundStyle(Color.omp.texto3)
                     }
                 }
@@ -156,7 +156,7 @@ private struct ToolRow: View {
                 .padding(.bottom, 12)
             } else if entry.state?.isError == true, let output = entry.state?.output, !output.isEmpty {
                 Text(output)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.claudeMono(size: 11.5))
                     .foregroundStyle(Color.omp.error)
                     .lineLimit(2)
                     .padding(.leading, 38)
@@ -172,12 +172,12 @@ private struct ToolRow: View {
                 ProgressView().controlSize(.small).tint(Color.omp.acento)
             } else {
                 Image(systemName: state.isError ? "exclamationmark.circle" : "checkmark")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.claude(size: 13, weight: .semibold))
                     .foregroundStyle(state.isError ? Color.omp.error : Color.omp.exito)
             }
         } else {
             Image(systemName: "wrench.and.screwdriver")
-                .font(.system(size: 12))
+                .font(.claude(size: 12))
                 .foregroundStyle(Color.omp.texto3)
         }
     }
@@ -194,12 +194,12 @@ private struct ToolTextPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title.uppercased())
-                .font(.system(size: 11, weight: .semibold))
+                .font(.claude(size: 11, weight: .semibold))
                 .tracking(0.4)
                 .foregroundStyle(Color.omp.texto3)
             ScrollView(.horizontal) {
                 Text(lines.prefix(12).joined(separator: "\n"))
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.claudeMono(size: 11.5))
                     .foregroundStyle(isError ? Color.omp.error : Color.omp.texto2)
                     .fixedSize(horizontal: true, vertical: true)
                     .textSelection(.enabled)
@@ -210,7 +210,7 @@ private struct ToolTextPreview: View {
             if lines.count > 12 {
                 Button { showFull = true } label: {
                     Text("Ver todo (\(lines.count) líneas)")
-                        .font(.caption.weight(.semibold))
+                        .font(.claude(.caption).weight(.semibold))
                         .foregroundStyle(Color.omp.acento)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
@@ -237,7 +237,7 @@ private struct ToolFullOutput: View {
         NavigationStack {
             ScrollView([.horizontal, .vertical]) {
                 Text(text)
-                    .font(.system(size: 13, design: .monospaced))
+                    .font(.claudeMono(size: 13))
                     .foregroundStyle(Color.omp.texto)
                     .fixedSize(horizontal: true, vertical: true)
                     .textSelection(.enabled)

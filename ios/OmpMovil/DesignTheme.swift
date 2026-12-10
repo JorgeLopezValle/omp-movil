@@ -18,13 +18,71 @@ extension Color {
         static let exito = Color("exito")
         static let aviso = Color("aviso")
         static let error = Color("error")
+        static let marca = Color("marca")
         static let parar = Color("parar")
+    }
+}
+
+// Fuentes de la app oficial de Claude (variables; el peso va por el eje wght).
+extension Font {
+    static let sansName = "AnthropicSansMobileVariable-TextRegular"
+    static let serifName = "AnthropicSerifMobile-TextRegular"
+    static let monoName = "JetBrainsMono-Regular"
+
+    private static func points(_ style: TextStyle) -> CGFloat {
+        switch style {
+        case .largeTitle: 34
+        case .title: 28
+        case .title2: 22
+        case .title3: 20
+        case .headline, .body: 17
+        case .callout: 16
+        case .subheadline: 15
+        case .footnote: 13
+        case .caption: 12
+        case .caption2: 11
+        @unknown default: 17
+        }
+    }
+
+    static func claude(_ style: TextStyle) -> Font {
+        let font = Font.custom(sansName, size: points(style), relativeTo: style)
+        return style == .headline ? font.weight(.semibold) : font
+    }
+    static func claude(size: CGFloat, weight: Weight = .regular) -> Font {
+        .custom(sansName, fixedSize: size).weight(weight)
+    }
+    static func claudeMono(_ style: TextStyle) -> Font {
+        .custom(monoName, size: points(style) * 0.94, relativeTo: style)
+    }
+    static func claudeMono(size: CGFloat, weight: Weight = .regular) -> Font {
+        .custom(monoName, fixedSize: size).weight(weight)
+    }
+}
+
+/// Asterisco de Claude; gira mientras el agente trabaja, como en la app oficial.
+struct SparkMark: View {
+    var size: CGFloat = 18
+    var working = false
+    @State private var turn = false
+
+    var body: some View {
+        Image("spark")
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(turn ? 360 : 0))
+            .animation(working ? .linear(duration: 2.4).repeatForever(autoreverses: false) : .default, value: turn)
+            .onAppear { turn = working }
+            .onChange(of: working) { turn = working }
+            .accessibilityHidden(true)
     }
 }
 
 extension View {
     func ompScreen() -> some View {
         self
+            .font(.claude(.body))
             .foregroundStyle(Color.omp.texto)
             .tint(Color.omp.acento)
             .background(Color.omp.fondo.ignoresSafeArea())
@@ -34,6 +92,7 @@ extension View {
 
     func ompSheet() -> some View {
         self
+            .font(.claude(.body))
             .foregroundStyle(Color.omp.texto)
             .tint(Color.omp.acento)
             .presentationBackground(Color.omp.superficie)

@@ -15,7 +15,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     let busy: Bool
     let external: Bool
 
-    var displayTitle: String { cleanTitle(title ?? preview ?? "Sin título") }
+    var displayTitle: String { cleanTitle(title ?? preview ?? "Sesión sin título") }
     var folder: String { (cwd as NSString?)?.lastPathComponent ?? "" }
     var date: Date { Date(timeIntervalSince1970: updated) }
 }

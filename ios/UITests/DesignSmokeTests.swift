@@ -72,7 +72,7 @@ final class DesignSmokeTests: XCTestCase {
 
     func testOfflineOffersRecovery() {
         launch("/offline")
-        XCTAssertTrue(app.staticTexts["Sin conexión"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Estás sin conexión"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Reintentar'")).firstMatch.exists)
         shot("02-sin-conexion")
     }

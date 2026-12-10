@@ -17,8 +17,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.jorlo.ompmovil
-        MARKETING_VERSION: "1.2"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "1.3"
+        CURRENT_PROJECT_VERSION: "4"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -33,7 +33,14 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: org.jorlo.ompmovil
             CFBundleURLSchemes: [ompmovil]
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: fondo
+        UIAppFonts:
+          - AnthropicSansMobileVariable-TextRegular.ttf
+          - AnthropicSansMobile-TextRegularItalic.ttf
+          - AnthropicSerifMobile-TextRegular.ttf
+          - AnthropicSerifMobile-TextRegularItalic.ttf
+          - JetBrainsMono-Regular.ttf
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
