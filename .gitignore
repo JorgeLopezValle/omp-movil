@@ -8,3 +8,4 @@ ios/*.xcresult/
 ios/screenshots/
 ios/Payload/
 ios/*.ipa
+ios/smoke-venv/
