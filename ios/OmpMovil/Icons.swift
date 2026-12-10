@@ -58,21 +58,49 @@ struct CIcon: View {
     }
 }
 
-/// Icono de la pestaña Code seleccionada: cuadrado relleno con `‹ ›` calado.
+/// Icono de la pestaña Code: cuadrado relleno con `‹ ›` calado.
 struct CodeTabGlyph: View {
     var size: CGFloat = 22
+    var fill: Color = Color.omp.texto
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                .fill(Color.omp.texto)
+                .fill(fill)
                 .frame(width: size * 0.92, height: size * 0.92)
             HStack(spacing: size * 0.06) {
                 Image(systemName: "chevron.left")
                 Image(systemName: "chevron.right")
             }
             .font(.system(size: size * 0.34, weight: .heavy))
-            .foregroundStyle(Color.omp.fondo)
+            .foregroundStyle(.black)
+            .blendMode(.destinationOut)
         }
+        .compositingGroup()
+        .frame(width: size * 1.2, height: size * 1.2)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Icono relleno de la pestaña Artefactos: dos tarjetas, la de atrás inclinada (la fuente solo trae el contorno).
+struct ArtifactsTabGlyph: View {
+    var size: CGFloat = 22
+    var fill: Color = Color.omp.texto
+    var body: some View {
+        let card = RoundedRectangle(cornerRadius: size * 0.14, style: .continuous)
+        ZStack {
+            card.fill(fill)
+                .frame(width: size * 0.5, height: size * 0.64)
+                .rotationEffect(.degrees(10))
+                .offset(x: size * 0.14, y: -size * 0.07)
+            card.fill(.black)
+                .blendMode(.destinationOut)
+                .frame(width: size * 0.62, height: size * 0.76)
+                .offset(x: -size * 0.1, y: size * 0.08)
+            card.fill(fill)
+                .frame(width: size * 0.5, height: size * 0.64)
+                .offset(x: -size * 0.1, y: size * 0.08)
+        }
+        .compositingGroup()
         .frame(width: size * 1.2, height: size * 1.2)
         .accessibilityHidden(true)
     }

@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-/// Barra de pestañas de la app de Claude: cuatro iconos sin texto sobre cristal y cápsula bajo el elegido.
+/// Barra de pestañas de la app de Claude: cuatro iconos rellenos sin texto y cápsula bajo el elegido.
 struct ClaudeTabBar: View {
     @Environment(AppStore.self) private var store
     @Namespace private var pill
@@ -16,7 +16,6 @@ struct ClaudeTabBar: View {
         }
         .padding(6)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max($0, 1) }
-        .glassEffect(.regular.interactive(), in: .capsule)
         .padding(.horizontal, 24)
         .padding(.bottom, 4)
         .simultaneousGesture(swipe)
@@ -53,13 +52,14 @@ struct ClaudeTabBar: View {
             .accessibilityAction(named: "Recientes") { store.peek = tab }
     }
 
+    /// Como en la app oficial, todos los iconos van rellenos; el elegido cambia de color y lleva la cápsula.
     @ViewBuilder private func icon(_ tab: AppTab, selected: Bool) -> some View {
+        let color = selected ? Color.omp.texto : Color.omp.texto3
         switch tab {
-        case .chat: CIcon(selected ? .chatsFill : .chatsOutline, size: 22)
-        case .projects: CIcon(selected ? .projectsFill : .projectsOutline, size: 22)
-        case .code:
-            if selected { CodeTabGlyph(size: 22) } else { CIcon(.codeSquare, size: 22) }
-        case .artifacts: CIcon(.artifacts, size: 22)
+        case .chat: CIcon(.chatsFill, size: 22)
+        case .projects: CIcon(.projectsFill, size: 22)
+        case .code: CodeTabGlyph(size: 22, fill: color)
+        case .artifacts: ArtifactsTabGlyph(size: 22, fill: color)
         }
     }
 

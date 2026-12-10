@@ -58,9 +58,9 @@ struct Composer<Extra: View>: View {
                 trailing
             }
             .padding(.horizontal, 6)
-            .background(Color.omp.compositor, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .glassEffect(.regular.tint(Color.omp.compositor.opacity(0.55)),
+                         in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Color.omp.compositorBorde))
-            .shadow(color: .black.opacity(0.06), radius: 10, y: 2)
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)

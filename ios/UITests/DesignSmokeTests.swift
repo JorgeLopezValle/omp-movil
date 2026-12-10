@@ -151,16 +151,24 @@ final class DesignSmokeTests: XCTestCase {
 
     func testModelAndConversationSheets() {
         launch()
-        openChatsList()
-        XCTAssertTrue(element("sessions.new").waitForExistence(timeout: 15))
-        element("sessions.new").tap()
+        // «Nueva conversación» con carpeta se abre desde Proyectos; el lápiz de Chats vuelve a Inicio.
+        let projects = app.buttons["tab.projects"]
+        XCTAssertTrue(projects.waitForExistence(timeout: 30))
+        projects.tap()
+        XCTAssertTrue(app.buttons["projects.new"].waitForExistence(timeout: 10))
+        app.buttons["projects.new"].tap()
         XCTAssertTrue(element("newSession.folder").waitForExistence(timeout: 5))
         shot("08-nueva-conversacion")
         element("newSession.cancel").tap()
+        app.buttons["tab.chat"].tap()
+        openChatsList()
+        XCTAssertTrue(element("sessions.settings").waitForExistence(timeout: 15))
         element("sessions.settings").tap()
         XCTAssertTrue(element("settings.server").waitForExistence(timeout: 5))
         shot("09-ajustes")
         element("settings.done").tap()
+        element("sessions.new").tap()
+        openChatsList()
         let row = element("session.chat")
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         row.tap()
@@ -217,6 +225,7 @@ final class DesignSmokeTests: XCTestCase {
         let composer = element("chat-input")
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         composer.typeText("prueba")
         element("chat-send").tap()
         XCTAssertTrue(text("Eco: prueba").waitForExistence(timeout: 10))
@@ -239,7 +248,13 @@ final class DesignSmokeTests: XCTestCase {
     func testNewRemoteSessionOpensChat() {
         launch()
         openCode()
-        app.buttons["live.new"].firstMatch.tap()
+        // shortcut: XCTest no resuelve el hit point AX de Menu; se pulsa por coordenadas.
+        let more = app.buttons["code.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let newSession = app.buttons.matching(NSPredicate(format: "identifier == 'live.new' OR label == 'Nueva sesión'")).firstMatch
+        XCTAssertTrue(newSession.waitForExistence(timeout: 5))
+        newSession.tap()
         let machine = element("live.newsheet.machine.P1")
         XCTAssertTrue(machine.waitForExistence(timeout: 10))
         machine.tap()
