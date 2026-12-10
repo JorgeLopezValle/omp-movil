@@ -1,25 +1,28 @@
 import MarkdownUI
-import PhotosUI
 import SwiftUI
 
 struct ChatScreen: View {
     let title: String
+    let initialDraft: Draft?
     @State private var model: ChatModel
-    @State private var draft = ""
-    @State private var picks: [PhotosPickerItem] = []
+    @State private var input = ""
     @State private var images: [Data] = []
     @State private var showModels = false
     @State private var closing = false
+    @State private var draftSent = false  // el borrador inicial se manda una sola vez, aunque la vista reaparezca
+    @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
-    init(api: API, sessionId: String, title: String) {
+    init(api: API, sessionId: String, title: String, draft: Draft?) {
         self.title = title
+        initialDraft = draft
         _model = State(initialValue: ChatModel(api: api, sessionId: sessionId))
     }
 
-    init(api: API, host: LiveHost) {
+    init(api: API, host: LiveHost, draft: Draft?) {
         title = host.displayTitle
+        initialDraft = draft
         _model = State(initialValue: ChatModel(api: api, host: host))
     }
 
@@ -37,10 +40,20 @@ struct ChatScreen: View {
         return result
     }
 
+    private var subtitle: String {
+        var parts: [String] = []
+        if let machine = model.host?.machine { parts.append(machine) }
+        if !model.model.name.isEmpty { parts.append(model.model.name) }
+        if !model.thinking.isEmpty { parts.append(model.thinking) }
+        if !model.connected { parts.append("Sin conexión") }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
+        let items = displayMessages
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 22) {
                     if model.hiddenCount > 0 {
                         Label("\(model.hiddenCount) mensajes anteriores no se muestran", systemImage: "arrow.up")
                             .font(.claude(size: 13))
@@ -50,16 +63,19 @@ struct ChatScreen: View {
                             .background(Color.omp.superficie, in: Capsule())
                             .frame(maxWidth: .infinity)
                     }
-                    ForEach(displayMessages) { m in
-                        MessageView(msg: m, tools: model.tools)
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, m in
+                        row(m, index: index, isLast: index == items.count - 1)
                     }
                     if model.busy {
-                        HStack(spacing: 8) {
-                            SparkMark(size: 20, working: true)
-                            Text("Trabajando").font(.claude(size: 14)).foregroundStyle(Color.omp.texto2)
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("chat-working")
+                        SparkMark(size: 22, working: true)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Trabajando")
+                            .accessibilityIdentifier("chat-working")
+                    } else if items.last?.role == "assistant" {
+                        Text("Claude es una IA y puede cometer errores.")
+                            .font(.claude(size: 13))
+                            .foregroundStyle(Color.omp.texto3)
+                            .accessibilityIdentifier("chat-disclaimer")
                     }
                     Color.clear.frame(height: 1).id("fondo")
                 }
@@ -71,27 +87,15 @@ struct ChatScreen: View {
             .onChange(of: model.messages.count) { proxy.scrollTo("fondo", anchor: .bottom) }
             .onChange(of: model.messages.last?.blocks.last?.text.count) { proxy.scrollTo("fondo", anchor: .bottom) }
         }
-        .safeAreaInset(edge: .bottom) { composer }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+        .navigationTitle(title)
+        .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 0) {
-                    Text(title).font(.claude(.callout).weight(.semibold)).lineLimit(1)
-                    HStack(spacing: 4) {
-                        if let machine = model.host?.machine { Text(machine) }
-                        if model.host != nil && !model.model.name.isEmpty { Text("·") }
-                        Text(model.model.name)
-                        if !model.thinking.isEmpty { Text("· \(model.thinking)") }
-                        if !model.connected {
-                            Image(systemName: "wifi.slash")
-                                .foregroundStyle(Color.omp.aviso)
-                                .accessibilityLabel("Conexión perdida")
-                        }
-                    }
-                    .font(.claude(.caption)).foregroundStyle(Color.omp.texto2).lineLimit(1)
-                }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                contextMenu
+                menu
             }
-            ToolbarItem(placement: .topBarTrailing) { menu }
         }
         .ompScreen()
         .sheet(isPresented: $showModels) { ModelPicker(model: model).ompSheet() }
@@ -103,13 +107,74 @@ struct ChatScreen: View {
         } message: {
             Text(model.notice ?? "")
         }
+        .task { if !store.artifactsLoaded { await store.refreshArtifacts() } }
         .onAppear { if !closing { model.start() } }
         .onDisappear { model.stop() }
         .onChange(of: phase) {
             if phase == .active && !closing { model.stop(); model.start() } // iOS corta el SSE en segundo plano
             if phase == .background { model.stop() }
         }
-        .onChange(of: picks) { Task { await loadPicks() } }
+        .onChange(of: model.connected) { sendDraftIfNeeded() }
+        .onChange(of: model.busy) {
+            if !model.busy { Task { await store.refreshArtifacts() } }  // el turno puede haber creado artefactos
+        }
+    }
+
+    // MARK: mensajes
+
+    @ViewBuilder private func row(_ m: Msg, index: Int, isLast: Bool) -> some View {
+        let finished = m.role == "assistant" && !(isLast && model.busy)
+        let copyText = m.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n")
+        VStack(alignment: .leading, spacing: 6) {
+            MessageView(msg: m, tools: model.tools)
+            if finished && !copyText.isEmpty {
+                MessageActions(text: copyText, index: index)
+            }
+        }
+    }
+
+    // MARK: barra superior
+
+    private var contextRatio: Double { max(0, min(100, model.contextPercent ?? 0)) / 100 }
+
+    private var contextLabel: String {
+        guard let p = model.contextPercent else { return "–" }
+        return "\(Int(p.rounded()))"
+    }
+
+    private var ringColor: Color {
+        if contextRatio >= 0.95 { return Color.omp.error }
+        if contextRatio >= 0.85 { return Color.omp.aviso }
+        return Color.omp.acento
+    }
+
+    /// Anillo de contexto: al pulsarlo da el porcentaje y deja compactar.
+    private var contextMenu: some View {
+        Menu {
+            Text(model.contextPercent.map { "Contexto usado: \(Int($0.rounded())) %" } ?? "Contexto sin medir todavía")
+            if !model.isCollab {
+                Button { Task { await model.compact() } } label: {
+                    Label("Compactar contexto", systemImage: "arrow.down.right.and.arrow.up.left")
+                }
+                .accessibilityIdentifier("chat-context-compact")
+            }
+        } label: {
+            ZStack {
+                Circle().stroke(Color.omp.texto3.opacity(0.35), lineWidth: 2.5)
+                Circle()
+                    .trim(from: 0, to: contextRatio)
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Text(contextLabel)
+                    .font(.claude(size: 10, weight: .medium))
+                    .foregroundStyle(Color.omp.texto)
+            }
+            .frame(width: 26, height: 26)
+        }
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Contexto usado")
+        .accessibilityValue(model.contextPercent.map { "\(Int($0.rounded())) %" } ?? "sin medir")
+        .accessibilityIdentifier("chat-context")
     }
 
     private var menu: some View {
@@ -153,119 +218,94 @@ struct ChatScreen: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.claude(size: 24))
-                .foregroundStyle(Color.omp.acento)
+            CIcon(.ellipsis, size: 22)
+                .foregroundStyle(Color.omp.texto)
         }
-        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
         .accessibilityLabel("Opciones de la conversación")
         .accessibilityIdentifier("chat-menu")
     }
 
-    private var composer: some View {
+    // MARK: barra inferior
+
+    private var bottomBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !model.queued.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("EN COLA · \(model.queued.count)")
-                        .font(.claude(size: 11, weight: .semibold))
-                        .tracking(0.4)
-                        .foregroundStyle(Color.omp.texto3)
-                        .padding(.top, 10)
-                    ForEach(Array(model.queued.enumerated()), id: \.offset) { _, queued in
-                        Label(queued, systemImage: "clock")
-                            .font(.claude(size: 14))
-                            .foregroundStyle(Color.omp.texto2)
-                            .lineLimit(1)
-                            .frame(minHeight: 36, alignment: .leading)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.omp.superficie, in: RoundedRectangle(cornerRadius: 18))
-                .accessibilityIdentifier("chat-queue")
-            }
-            if !images.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(images.enumerated()), id: \.offset) { index, data in
-                            if let image = UIImage(data: data) {
-                                Image(uiImage: image).resizable().scaledToFill()
-                                    .frame(width: 64, height: 64)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                                    .accessibilityLabel("Foto adjunta \(index + 1)")
-                                    .overlay(alignment: .topTrailing) {
-                                        Button { images.remove(at: index) } label: {
-                                            Image(systemName: "xmark")
-                                                .font(.claude(size: 10, weight: .bold))
-                                                .foregroundStyle(.white)
-                                                .frame(width: 24, height: 24)
-                                                .background(.black, in: Circle())
-                                                .overlay(Circle().strokeBorder(Color.omp.fondo, lineWidth: 2))
-                                        }
-                                        .frame(width: 44, height: 44)
-                                        .accessibilityLabel("Quitar foto \(index + 1)")
-                                        .accessibilityIdentifier("chat-remove-photo-\(index)")
-                                    }
-                            }
-                        }
-                    }
-                    .padding(.top, 6)
-                    .padding(.trailing, 6)
-                }
-                .padding(.leading, 48)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                PhotosPicker(selection: $picks, maxSelectionCount: 6, matching: .images) {
-                    Image(systemName: "photo.on.rectangle")
-                        .font(.claude(size: 20))
-                        .foregroundStyle(Color.omp.acentoTexto)
-                        .frame(width: 40, height: 40)
-                        .background(Color.omp.elevada, in: Circle())
-                }
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("Adjuntar fotos")
-                .accessibilityIdentifier("chat-photos")
-                HStack(alignment: .bottom, spacing: 6) {
-                    TextField(model.busy ? "Corregir sobre la marcha…" : "Escribe a omp…", text: $draft, axis: .vertical)
-                        .font(.claude(.callout))
-                        .lineLimit(1...6)
-                        .padding(.vertical, 9)
-                        .accessibilityLabel("Mensaje")
-                        .accessibilityIdentifier("chat-input")
-                    Button {
-                        if shouldStop {
-                            Task { draft = await model.abort() }
-                        } else {
-                            send()
-                        }
-                    } label: {
-                        Image(systemName: shouldStop ? "stop.fill" : "arrow.up")
-                            .font(.claude(size: shouldStop ? 12 : 15, weight: .bold))
-                            .foregroundStyle(Color.white)
-                            .frame(width: 30, height: 30)
-                            .background(shouldStop ? Color.omp.parar : Color.omp.marca, in: Circle())
-                    }
-                    .frame(width: 44, height: 44)
-                    .buttonStyle(.plain)
-                    .disabled(!shouldStop && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty)
-                    .opacity(!shouldStop && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && images.isEmpty ? 0.45 : 1)
-                    .padding(.vertical, 5)
-                    .accessibilityLabel(shouldStop ? "Detener" : "Enviar")
-                    .accessibilityIdentifier(shouldStop ? "chat-stop" : "chat-send")
-                }
-                .padding(.leading, 14)
-                .padding(.trailing, 5)
-                .background(Color.omp.superficie, in: RoundedRectangle(cornerRadius: 20))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.omp.separador))
-            }
+            queueView
+            artifactsCapsule
+            Composer(text: $input, images: $images, placeholder: "Responde a Claude", busy: model.busy,
+                     onSend: { send() },
+                     onStop: { Task { input = await model.abort() } })
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Color.omp.fondo.opacity(0.94))
-        .overlay(alignment: .top) { Divider().overlay(Color.omp.separador) }
+        .background {
+            LinearGradient(colors: [Color.omp.fondo.opacity(0), Color.omp.fondo], startPoint: .top, endPoint: .center)
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
 
-    private var shouldStop: Bool { model.busy && draft.isEmpty && images.isEmpty }
+    @ViewBuilder private var queueView: some View {
+        if !model.queued.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("EN COLA · \(model.queued.count)")
+                    .font(.claude(size: 11, weight: .semibold))
+                    .tracking(0.4)
+                    .foregroundStyle(Color.omp.texto3)
+                    .padding(.top, 10)
+                ForEach(Array(model.queued.enumerated()), id: \.offset) { _, queued in
+                    Label(queued, systemImage: "clock")
+                        .font(.claude(size: 14))
+                        .foregroundStyle(Color.omp.texto2)
+                        .lineLimit(1)
+                        .frame(minHeight: 36, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.omp.superficie, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .padding(.horizontal, 16)
+            .accessibilityIdentifier("chat-queue")
+        }
+    }
+
+    /// Cápsula «Artefactos · N» sobre el compositor: uno abre directo, varios despliegan la lista.
+    @ViewBuilder private var artifactsCapsule: some View {
+        let list = store.artifacts.filter { $0.sessionId == model.sessionId }
+        if let first = list.first {
+            Group {
+                if list.count == 1 {
+                    Button { store.open(.artifact(first)) } label: { artifactsLabel(list.count) }
+                } else {
+                    Menu {
+                        ForEach(list) { artifact in
+                            Button { store.open(.artifact(artifact)) } label: { Text(artifact.name) }
+                        }
+                    } label: { artifactsLabel(list.count) }
+                }
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .accessibilityLabel("Artefactos, \(list.count)")
+            .accessibilityIdentifier("chat-artifacts")
+        }
+    }
+
+    private func artifactsLabel(_ count: Int) -> some View {
+        HStack(spacing: 8) {
+            CIcon(.artifacts, size: 18)
+            Text("Artefactos").font(.claude(size: 15, weight: .semibold))
+            Text("·").foregroundStyle(Color.omp.texto3)
+            Text("\(count)").foregroundStyle(Color.omp.texto3)
+        }
+        .font(.claude(size: 15))
+        .foregroundStyle(Color.omp.texto2)
+        .padding(.horizontal, 14)
+        .frame(height: 40)
+        .background(Color.omp.superficie, in: Capsule())
+        .contentShape(Capsule())
+    }
+
+    // MARK: acciones
 
     private func closeSession() async {
         guard !closing else { return }
@@ -282,43 +322,57 @@ struct ChatScreen: View {
     }
 
     private func send() {
-        let text = draft, imgs = images
-        draft = ""
+        let text = input, imgs = images
+        input = ""
         images = []
         Task { await model.send(text, images: imgs) }
     }
 
-    private func loadPicks() async {
-        guard !picks.isEmpty else { return }
-        for item in picks {
-            do {
-                guard let data = try await item.loadTransferable(type: Data.self), let jpg = shrink(data) else {
-                    model.notice = "No se ha podido cargar una de las fotos."
-                    continue
-                }
-                images.append(jpg)
-            } catch {
-                model.notice = error.localizedDescription
-            }
-        }
-        picks = []
-    }
-
-    /// JPEG de 1600 px como mucho: las fotos del iPhone pesan demasiado para mandarlas tal cual.
-    private func shrink(_ data: Data) -> Data? {
-        guard let img = UIImage(data: data) else { return nil }
-        let scale = min(1, 1600 / max(img.size.width, img.size.height))
-        let size = CGSize(width: img.size.width * scale, height: img.size.height * scale)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
-            .jpegData(compressionQuality: 0.8)
+    private func sendDraftIfNeeded() {
+        guard model.connected, !draftSent, let d = initialDraft, !d.isEmpty else { return }
+        draftSent = true
+        Task { await model.send(d.text, images: d.images) }
     }
 }
 
 struct UIRequest: Identifiable {
     let json: JSON
     var id: String { json["id"]?.stringValue ?? "" }
+}
+
+/// Copiar y compartir bajo una respuesta terminada.
+struct MessageActions: View {
+    let text: String
+    let index: Int
+    @State private var copied = 0
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                UIPasteboard.general.string = text
+                copied += 1
+            } label: {
+                CIcon(.copy, size: 20)
+                    .foregroundStyle(Color.omp.texto3)
+                    .frame(width: 44, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Copiar")
+            .accessibilityIdentifier("chat-copy-\(index)")
+            ShareLink(item: text) {
+                CIcon(.share, size: 20)
+                    .foregroundStyle(Color.omp.texto3)
+                    .frame(width: 44, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Compartir")
+            .accessibilityIdentifier("chat-share-\(index)")
+        }
+        .padding(.leading, -10)
+        .sensoryFeedback(.success, trigger: copied)
+    }
 }
 
 struct MessageView: View {
@@ -353,19 +407,17 @@ struct MessageView: View {
                             Text(block.text).textSelection(.enabled)
                         }
                     }
-                    .font(.claude(.callout))
+                    .font(.claude(size: 17))
                     .foregroundStyle(Color.omp.texto)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Color.omp.burbujaUsuario, in: UnevenRoundedRectangle(
-                        topLeadingRadius: 22, bottomLeadingRadius: 22, bottomTrailingRadius: 6, topTrailingRadius: 22
-                    ))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(Color.omp.burbujaUsuario, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
             }
-            .frame(maxWidth: 300, alignment: .trailing)
             .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, 48)
         case "assistant":
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
                 ForEach(blockRuns, id: \.lowerBound) { run in
                     if msg.blocks[run.lowerBound].kind == .tool {
                         ToolGroupView(entries: run.map { index in
@@ -410,15 +462,15 @@ struct BlockView: View {
         switch block.kind {
         case .text:
             Markdown(block.text).markdownTheme(.omp).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
         case .thinking:
             if !block.text.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Button { withAnimation(.snappy) { thinkingExpanded.toggle() } } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: "chevron.right")
-                                .font(.claude(size: 11, weight: .semibold))
+                            CIcon(.chevronRight, size: 14)
                                 .rotationEffect(.degrees(thinkingExpanded ? 90 : 0))
-                            Text("Razonamiento").font(.claude(.footnote))
+                            Text("Razonamiento").font(.claude(size: 15))
                         }
                         .foregroundStyle(Color.omp.texto3)
                         .frame(minHeight: 44)
@@ -429,7 +481,7 @@ struct BlockView: View {
                     .accessibilityIdentifier("chat-reasoning")
                     if thinkingExpanded {
                         Text(block.text)
-                            .font(.claude(.footnote))
+                            .font(.claude(size: 15))
                             .foregroundStyle(Color.omp.texto2)
                             .textSelection(.enabled)
                             .padding(.leading, 12)
@@ -452,8 +504,8 @@ struct Base64Image: View {
 
     var body: some View {
         if let d = Data(base64Encoded: data), let ui = UIImage(data: d) {
-            Image(uiImage: ui).resizable().scaledToFit().frame(maxWidth: 220, maxHeight: 220)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
+            Image(uiImage: ui).resizable().scaledToFit().frame(maxWidth: 240, maxHeight: 240)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .accessibilityLabel("Imagen adjunta")
         } else {
             Label("Imagen", systemImage: "photo").font(.claude(.caption))

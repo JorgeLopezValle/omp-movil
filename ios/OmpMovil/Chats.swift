@@ -1,0 +1,857 @@
+import SwiftUI
+
+// MARK: - Piezas comunes de este fichero
+
+private extension View {
+    /// Aviso simple con un único botón para errores de red.
+    func failureAlert(_ title: String, message: Binding<String?>) -> some View {
+        alert(title, isPresented: Binding(get: { message.wrappedValue != nil },
+                                          set: { if !$0 { message.wrappedValue = nil } })) {
+            Button("Vale", role: .cancel) {}
+        } message: {
+            Text(message.wrappedValue ?? "")
+        }
+    }
+
+    /// Degradado bajo el compositor para que el texto de la lista no se mezcle con él.
+    func composerFade() -> some View {
+        background {
+            LinearGradient(colors: [Color.omp.fondo.opacity(0), Color.omp.fondo],
+                           startPoint: .top, endPoint: .bottom)
+        }
+    }
+}
+
+private func relativeDate(_ date: Date) -> String {
+    date.formatted(.relative(presentation: .named))
+}
+
+private struct ChatsSearchField: View {
+    @Binding var text: String
+    let prompt: String
+    let id: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            CIcon(.search, size: 18).foregroundStyle(Color.omp.texto2).accessibilityHidden(true)
+            TextField(prompt, text: $text)
+                .font(.claude(size: 17))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier(id)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    CIcon(.xmark, size: 14).foregroundStyle(Color.omp.texto2).frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Borrar búsqueda")
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, text.isEmpty ? 14 : 0)
+        .frame(minHeight: 44)
+        .background(Color.omp.superficie, in: Capsule())
+    }
+}
+
+// MARK: - Inicio (pestaña Chat)
+
+struct HomeView: View {
+    @Environment(AppStore.self) private var store
+    @State private var text = ""
+    @State private var images: [Data] = []
+    @State private var sending = false
+    @State private var failure: String?
+
+    private var greeting: String {
+        let hour = Calendar.current.component(.hour, from: Date())
+        switch hour {
+        case 6...13: return "Buenos días, Jorge"
+        case 14...20: return "Buenas tardes, Jorge"
+        default: return "Buenas noches, Jorge"
+        }
+    }
+
+    private var recents: [SessionInfo] {
+        Array(store.sessions.sorted { $0.updated > $1.updated }.prefix(3))
+    }
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            center(showRecents: !recents.isEmpty)
+            center(showRecents: false)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ompScreen()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Composer(text: $text, images: $images, placeholder: "Pregunta a Claude", onSend: { Task { await send() } })
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                GlassIconButton(icon: .menu, label: "Chats", id: "home.chats") { store.open(.chats) }
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarTrailing) {
+                GlassIconButton(icon: .gear, label: "Ajustes", id: "home.settings") { store.sheet = .settings }
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        .failureAlert("No se ha podido crear el chat", message: $failure)
+        .sensoryFeedback(.error, trigger: failure)
+    }
+
+    private func center(showRecents: Bool) -> some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VStack(spacing: 18) {
+                SparkMark(size: 56)
+                Text(greeting)
+                    .font(.claudeSerif(size: 32))
+                    .foregroundStyle(Color.omp.texto)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("home.greeting")
+            }
+            if showRecents {
+                VStack(spacing: 8) {
+                    ForEach(recents) { s in
+                        Button {
+                            store.open(.session(id: s.id, title: s.displayTitle, draft: nil))
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(s.displayTitle)
+                                    .font(.claude(size: 15, weight: .medium))
+                                    .foregroundStyle(Color.omp.texto)
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text(relativeDate(s.date))
+                                    .font(.claude(size: 13))
+                                    .foregroundStyle(Color.omp.texto3)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 44)
+                            .contentShape(Capsule())
+                            .background(Color.omp.superficie, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("home.recent.\(s.id)")
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 28)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @MainActor private func send() async {
+        let draft = Draft(text: text, images: images)
+        guard !draft.isEmpty, !sending else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            try await store.startChat(draft: draft)
+            text = ""
+            images = []
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Lista de chats (ruta .chats)
+
+private enum SessionItem: Identifiable {
+    case header(String)
+    case session(SessionInfo)
+
+    var id: String {
+        switch self {
+        case .header(let title): "header:\(title)"
+        case .session(let s): s.id
+        }
+    }
+}
+
+struct SessionListView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.scenePhase) private var phase
+    @State private var query = ""
+    @State private var retrying = false
+    @State private var failure: String?
+
+    private var filtered: [SessionInfo] {
+        store.sessions.filter {
+            query.isEmpty || "\($0.displayTitle) \($0.preview ?? "") \($0.cwd ?? "")".localizedCaseInsensitiveContains(query)
+        }.sorted { $0.updated > $1.updated }
+    }
+
+    private var items: [SessionItem] {
+        let calendar = Calendar.current
+        let weekStart = calendar.dateInterval(of: .weekOfYear, for: Date())?.start ?? calendar.startOfDay(for: Date())
+        var today: [SessionInfo] = []
+        var week: [SessionInfo] = []
+        var older: [SessionInfo] = []
+        for session in filtered {
+            if calendar.isDateInToday(session.date) { today.append(session) }
+            else if session.date >= weekStart { week.append(session) }
+            else { older.append(session) }
+        }
+        var result: [SessionItem] = []
+        for (title, group) in [("Hoy", today), ("Esta semana", week), ("Anteriores", older)] where !group.isEmpty {
+            result.append(.header(title))
+            result.append(contentsOf: group.map { SessionItem.session($0) })
+        }
+        return result
+    }
+
+    var body: some View {
+        content
+            .ompScreen()
+            .navigationTitle("Chats")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { store.sheet = .settings } label: {
+                        CIcon(.gear, size: 20).foregroundStyle(Color.omp.texto)
+                    }
+                    .accessibilityLabel("Ajustes")
+                    .accessibilityIdentifier("sessions.settings")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { store.showRoot(.chat) } label: {
+                        CIcon(.pencil, size: 20).foregroundStyle(Color.omp.texto)
+                    }
+                    .accessibilityLabel("Nuevo chat")
+                    .accessibilityIdentifier("sessions.new")
+                }
+            }
+            .task(id: phase) {
+                guard phase == .active else { return }
+                while !Task.isCancelled {
+                    await store.refreshSessions()
+                    try? await Task.sleep(for: .seconds(5))
+                }
+            }
+            .failureAlert("No se ha podido cerrar el chat", message: $failure)
+    }
+
+    @ViewBuilder private var content: some View {
+        if !store.sessionsLoaded {
+            ProgressView("Cargando chats…")
+                .tint(.omp.acento)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if store.sessions.isEmpty, let error = store.sessionsError {
+            ScrollView { offlineView(error) }
+                .refreshable { await store.refreshSessions() }
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
+        List {
+            ChatsSearchField(text: $query, prompt: "Buscar", id: "sessions.search")
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+            if let error = store.sessionsError {
+                connectionBanner(error)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
+            }
+            if filtered.isEmpty {
+                emptyView
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(items) { item in
+                    switch item {
+                    case .header(let title):
+                        Text(title)
+                            .font(.claude(size: 15, weight: .medium))
+                            .foregroundStyle(Color.omp.texto2)
+                            .accessibilityAddTraits(.isHeader)
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 2, trailing: 20))
+                    case .session(let s):
+                        Button {
+                            store.open(.session(id: s.id, title: s.displayTitle, draft: nil))
+                        } label: {
+                            SessionRow(s: s)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("session.\(s.id)")
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) { Task { await close(s) } } label: {
+                                Label("Cerrar", systemImage: "xmark")
+                            }
+                        }
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await store.refreshSessions() }
+    }
+
+    private var emptyView: some View {
+        VStack(spacing: 12) {
+            CIcon(query.isEmpty ? .chatsOutline : .search, size: 36).foregroundStyle(Color.omp.texto3)
+                .accessibilityHidden(true)
+            Text(query.isEmpty ? "Sin chats" : "No hay resultados para “\(query)”")
+                .font(.claude(size: 20, weight: .semibold))
+            if query.isEmpty {
+                Text("Empieza un chat nuevo para trabajar con omp.")
+                    .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
+                Button { store.showRoot(.chat) } label: {
+                    Text("Nuevo chat")
+                        .font(.claude(.body).weight(.semibold))
+                        .foregroundStyle(Color.omp.sobreAcento)
+                        .padding(.horizontal, 24)
+                        .frame(minHeight: 48)
+                        .background(Color.omp.acento, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .accessibilityIdentifier("sessions.emptyNew")
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, minHeight: 280)
+        .padding(20)
+    }
+
+    private func offlineView(_ message: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "wifi.slash")
+                .font(.claude(size: 36))
+                .foregroundStyle(Color.omp.texto2)
+                .frame(width: 88, height: 88)
+                .background(Color.omp.superficie, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .padding(.bottom, 8)
+                .accessibilityHidden(true)
+            Text("Estás sin conexión").font(.claude(size: 22, weight: .semibold))
+            Text("No llego a tu servidor. Conéctate al wifi de casa o activa la VPN y vuelve a intentarlo.")
+                .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
+            Text(store.api.base.absoluteString)
+                .font(.claudeMono(.caption)).foregroundStyle(Color.omp.texto2)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Color.omp.superficie, in: Capsule())
+            Text(message).font(.claude(.footnote)).foregroundStyle(Color.omp.texto3)
+                .textSelection(.enabled)
+            Button {
+                Task {
+                    retrying = true
+                    await store.refreshSessions()
+                    retrying = false
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if retrying { ProgressView().tint(.omp.sobreAcento) }
+                    else { CIcon(.retry, size: 18) }
+                    Text(retrying ? "Conectando…" : "Reintentar")
+                }
+                .font(.claude(.body).weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .foregroundStyle(Color.omp.sobreAcento)
+                .background(Color.omp.acento, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(retrying)
+            .accessibilityIdentifier("sessions.retry")
+            .padding(.top, 12)
+            Button { store.sheet = .settings } label: {
+                Text("Ajustes del servidor").font(.claude(.body).weight(.semibold))
+                    .foregroundStyle(Color.omp.texto)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(Color.omp.superficie, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("sessions.offlineSettings")
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 60)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func connectionBanner(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Sin conexión · mostrando la última lista", systemImage: "wifi.slash")
+                .font(.claude(.footnote).weight(.semibold)).foregroundStyle(Color.omp.aviso)
+            Text(message).font(.claude(.footnote)).foregroundStyle(Color.omp.texto2)
+            HStack {
+                Button("Reintentar") { Task { await store.refreshSessions() } }
+                Spacer()
+                Button("Ajustes") { store.sheet = .settings }
+            }
+            .frame(minHeight: 44)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .claudeCard(radius: 16)
+    }
+
+    @MainActor private func close(_ s: SessionInfo) async {
+        do {
+            try await store.api.close(s.id)
+            await store.refreshSessions()
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+/// Fila de chat: título y fecha; marca de proceso vivo, ocupado o abierto en el PC.
+struct SessionRow: View {
+    let s: SessionInfo
+
+    private var status: String {
+        if s.busy { return "Trabajando" }
+        if s.external { return "Abierta también en el PC" }
+        return s.live ? "Proceso vivo" : ""
+    }
+
+    private var subtitle: String {
+        [s.folder, relativeDate(s.date)].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(s.displayTitle)
+                    .font(.claude(size: 17, weight: .medium))
+                    .foregroundStyle(Color.omp.texto)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(subtitle)
+                    .font(.claude(size: 14))
+                    .foregroundStyle(Color.omp.texto2)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            marker
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 56)
+        .background(s.busy ? Color.omp.veloAcento.opacity(0.35) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(s.displayTitle), \(subtitle)\(status.isEmpty ? "" : ", \(status)")")
+        .accessibilityHint("Abrir chat")
+    }
+
+    @ViewBuilder private var marker: some View {
+        if s.busy {
+            SparkMark(size: 20, working: true)
+        } else if s.external {
+            CIcon(.laptop, size: 18).foregroundStyle(Color.omp.aviso)
+        } else if s.live {
+            Circle().fill(Color.omp.exito).frame(width: 8, height: 8)
+        }
+    }
+}
+
+// MARK: - Proyectos (pestaña)
+
+struct ProjectsView: View {
+    @Environment(AppStore.self) private var store
+    @State private var query = ""
+    @State private var retrying = false
+
+    private var filtered: [Project] {
+        store.projects.filter {
+            query.isEmpty || "\($0.name) \($0.cwd)".localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    var body: some View {
+        content
+            .ompScreen()
+            .navigationTitle("Proyectos")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { store.sheet = .newProject } label: {
+                        CIcon(.plus, size: 20).foregroundStyle(Color.omp.texto)
+                    }
+                    .accessibilityLabel("Nuevo proyecto")
+                    .accessibilityIdentifier("projects.new")
+                }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        if !store.sessionsLoaded {
+            ProgressView("Cargando proyectos…")
+                .tint(.omp.acento)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(spacing: 12) {
+                    if store.projects.isEmpty {
+                        if let error = store.sessionsError { errorView(error) } else { emptyView }
+                    } else {
+                        ChatsSearchField(text: $query, prompt: "Buscar", id: "projects.search")
+                        if filtered.isEmpty {
+                            Text("No hay resultados para “\(query)”")
+                                .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
+                                .padding(.top, 40)
+                        }
+                        ForEach(filtered) { project in card(project) }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 20)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { await store.refreshSessions() }
+        }
+    }
+
+    private func card(_ p: Project) -> some View {
+        Button { store.open(.project(p.cwd)) } label: {
+            HStack(spacing: 14) {
+                CIcon(.folder, size: 22)
+                    .foregroundStyle(Color.omp.acentoTexto)
+                    .frame(width: 44, height: 44)
+                    .background(Color.omp.veloAcento, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(p.name)
+                        .font(.claude(size: 17, weight: .medium))
+                        .foregroundStyle(Color.omp.texto)
+                        .lineLimit(1)
+                    Text(shortPath(p.cwd))
+                        .font(.claudeMono(size: 12))
+                        .foregroundStyle(Color.omp.texto2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(p.sessions.count == 1 ? "1 chat" : "\(p.sessions.count) chats") · \(relativeDate(p.date))")
+                        .font(.claude(size: 13))
+                        .foregroundStyle(Color.omp.texto3)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                CIcon(.chevronRight, size: 14).foregroundStyle(Color.omp.texto3).accessibilityHidden(true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .claudeCard(radius: 16)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("project.\(p.cwd)")
+    }
+
+    private var emptyView: some View {
+        VStack(spacing: 12) {
+            CIcon(.projectsOutline, size: 40).foregroundStyle(Color.omp.texto3).accessibilityHidden(true)
+            Text("Sin proyectos").font(.claude(size: 20, weight: .semibold))
+            Text("Los proyectos agrupan tus chats por carpeta de trabajo.")
+                .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
+            Button { store.sheet = .newProject } label: {
+                Text("Nuevo proyecto")
+                    .font(.claude(.body).weight(.semibold))
+                    .foregroundStyle(Color.omp.sobreAcento)
+                    .padding(.horizontal, 24)
+                    .frame(minHeight: 48)
+                    .background(Color.omp.acento, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 100)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("projects.empty")
+    }
+
+    private func errorView(_ message: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "wifi.slash").font(.claude(size: 36)).foregroundStyle(Color.omp.texto2)
+                .accessibilityHidden(true)
+            Text("No se han podido cargar los proyectos").font(.claude(size: 20, weight: .semibold))
+            Text(message).font(.claude(.footnote)).foregroundStyle(Color.omp.texto3)
+                .textSelection(.enabled)
+            Button {
+                Task {
+                    retrying = true
+                    await store.refreshSessions()
+                    retrying = false
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if retrying { ProgressView().tint(.omp.sobreAcento) }
+                    Text(retrying ? "Conectando…" : "Reintentar")
+                }
+                .font(.claude(.body).weight(.semibold))
+                .foregroundStyle(Color.omp.sobreAcento)
+                .padding(.horizontal, 24)
+                .frame(minHeight: 48)
+                .background(Color.omp.acento, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(retrying)
+            .padding(.top, 4)
+            .accessibilityIdentifier("projects.retry")
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 100)
+    }
+}
+
+// MARK: - Proyecto
+
+struct ProjectView: View {
+    let cwd: String
+    @Environment(AppStore.self) private var store
+    @State private var text = ""
+    @State private var images: [Data] = []
+    @State private var sending = false
+    @State private var failure: String?
+
+    private var name: String {
+        let n = (cwd as NSString).lastPathComponent
+        return n.isEmpty ? cwd : n
+    }
+
+    private var chats: [SessionInfo] {
+        store.sessions.filter { $0.cwd == cwd }.sorted { $0.updated > $1.updated }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if chats.isEmpty {
+                    Text("Aún no hay chats en este proyecto. Escribe abajo para empezar uno.")
+                        .font(.claude(.subheadline))
+                        .foregroundStyle(Color.omp.texto2)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 24)
+                } else {
+                    SectionHeader("Chats")
+                    ForEach(chats) { s in
+                        Button {
+                            store.open(.session(id: s.id, title: s.displayTitle, draft: nil), in: .projects)
+                        } label: {
+                            SessionRow(s: s)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 4)
+                        .accessibilityIdentifier("session.\(s.id)")
+                    }
+                }
+            }
+            .padding(.bottom, 12)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await store.refreshSessions() }
+        .ompScreen()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Composer(text: $text, images: $images, placeholder: "Escribe a Claude…", onSend: { Task { await send() } })
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
+                .composerFade()
+        }
+        .navigationTitle(name)
+        .navigationSubtitle(shortPath(cwd))
+        .navigationBarTitleDisplayMode(.inline)
+        .failureAlert("No se ha podido crear el chat", message: $failure)
+        .sensoryFeedback(.error, trigger: failure)
+    }
+
+    @MainActor private func send() async {
+        let draft = Draft(text: text, images: images)
+        guard !draft.isEmpty, !sending else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            try await store.startChat(cwd: cwd, draft: draft, in: .projects)
+            text = ""
+            images = []
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Nuevo proyecto / chat en una carpeta
+
+struct NewSessionView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var cwd = chatFolder
+    @State private var creating = false
+    @State private var error: String?
+    @FocusState private var folderFocused: Bool
+
+    private var recent: [String] {
+        var seen = Set<String>()
+        return store.sessions.sorted { $0.updated > $1.updated }.compactMap(\.cwd)
+            .filter { !$0.isEmpty && seen.insert($0).inserted }.prefix(15).map { $0 }
+    }
+
+    private var trimmed: String { cwd.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Carpeta de trabajo")
+                        .font(.claude(size: 15, weight: .medium)).foregroundStyle(Color.omp.texto2)
+                        .padding(.horizontal, 16).padding(.top, 16)
+                        .accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 10) {
+                        CIcon(.folder, size: 20).foregroundStyle(Color.omp.acentoTexto).accessibilityHidden(true)
+                        TextField("Ruta en el servidor", text: $cwd, axis: .vertical)
+                            .font(.claudeMono(.subheadline))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($folderFocused)
+                            .accessibilityLabel("Carpeta de trabajo en el servidor")
+                            .accessibilityIdentifier("newSession.folder")
+                        if !cwd.isEmpty {
+                            Button { cwd = ""; folderFocused = true } label: {
+                                CIcon(.xmark, size: 14).foregroundStyle(Color.omp.texto3)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Borrar carpeta")
+                            .accessibilityIdentifier("newSession.clearFolder")
+                        }
+                    }
+                    .padding(.leading, 14).padding(.trailing, 4).padding(.vertical, 5)
+                    .frame(minHeight: 54)
+                    .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(folderFocused ? Color.omp.acento : Color.omp.separador, lineWidth: 1.5)
+                    }
+                    .disabled(creating)
+                    Text("Ruta en el servidor. omp se abre en esa carpeta y el agente trabaja dentro de ella.")
+                        .font(.claude(.footnote)).foregroundStyle(Color.omp.texto3).padding(.horizontal, 16)
+
+                    if !recent.isEmpty {
+                        Text("Recientes").font(.claude(size: 15, weight: .medium)).foregroundStyle(Color.omp.texto2)
+                            .padding(.horizontal, 16).padding(.top, 16)
+                            .accessibilityAddTraits(.isHeader)
+                        VStack(spacing: 0) {
+                            ForEach(recent, id: \.self) { folder in
+                                if folder != recent.first {
+                                    Divider().overlay(Color.omp.separador).padding(.leading, 62)
+                                }
+                                Button { cwd = folder; folderFocused = false } label: {
+                                    HStack(spacing: 12) {
+                                        CIcon(.folder, size: 18)
+                                            .foregroundStyle(Color.omp.acentoTexto)
+                                            .frame(width: 34, height: 34)
+                                            .background(Color.omp.veloAcento, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                            .accessibilityHidden(true)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text((folder as NSString).lastPathComponent)
+                                                .font(.claude(.callout).weight(.semibold)).foregroundStyle(Color.omp.texto)
+                                            Text(folder).font(.claudeMono(.caption)).foregroundStyle(Color.omp.texto2)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        Spacer(minLength: 0)
+                                        if folder == cwd {
+                                            CIcon(.check, size: 18).foregroundStyle(Color.omp.acento).accessibilityHidden(true)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .padding(.horizontal, 16).padding(.vertical, 8)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(creating)
+                                .accessibilityLabel(folder)
+                                .accessibilityHint("Usar como carpeta del proyecto")
+                                .accessibilityAddTraits(folder == cwd ? .isSelected : [])
+                            }
+                        }
+                        .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .font(.claude(.footnote)).foregroundStyle(Color.omp.error)
+                            .padding(.top, 12)
+                            .accessibilityIdentifier("newSession.error")
+                    }
+                }
+                .padding(.horizontal, 16).padding(.bottom, 16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) {
+                Button { Task { await create() } } label: {
+                    HStack(spacing: 8) {
+                        if creating { ProgressView().tint(.omp.sobreAcento) }
+                        Text(creating ? "Creando…" : "Crear proyecto")
+                    }
+                    .font(.claude(.body).weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .foregroundStyle(Color.omp.sobreAcento)
+                    .background(Color.omp.acento, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(creating || trimmed.isEmpty)
+                .opacity(trimmed.isEmpty ? 0.5 : 1)
+                .accessibilityIdentifier("newSession.create")
+                .padding(16)
+            }
+            .navigationTitle("Nuevo proyecto")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancelar") { dismiss() }
+                        .foregroundStyle(Color.omp.texto)
+                        .disabled(creating)
+                        .accessibilityIdentifier("newSession.cancel")
+                }
+            }
+        }
+        .ompSheet()
+        .interactiveDismissDisabled(creating)
+    }
+
+    @MainActor private func create() async {
+        let folder = trimmed
+        guard !creating, !folder.isEmpty else { return }
+        folderFocused = false
+        creating = true
+        error = nil
+        defer { creating = false }
+        do {
+            let id = try await store.api.newSession(cwd: folder)
+            let n = (folder as NSString).lastPathComponent
+            dismiss()
+            store.open(.session(id: id, title: n.isEmpty ? folder : n, draft: nil), in: .projects)
+            Task { await store.refreshSessions() }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// Reemplaza el prefijo `/home/<usuario>` por `~`.
+func shortPath(_ path: String) -> String {
+    let parts = path.split(separator: "/")
+    guard parts.count >= 2, parts[0] == "home" || parts[0] == "Users" else { return path }
+    return parts.count == 2 ? "~" : "~/" + parts.dropFirst(2).joined(separator: "/")
+}

@@ -1,0 +1,195 @@
+import Combine
+import SwiftUI
+
+/// Barra de pestañas de la app de Claude: cuatro iconos sin texto sobre cristal y cápsula bajo el elegido.
+struct ClaudeTabBar: View {
+    @Environment(AppStore.self) private var store
+    @Namespace private var pill
+    @State private var width: CGFloat = 1
+    @State private var keyboard = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(AppTab.allCases, id: \.self) { tab in
+                item(tab)
+            }
+        }
+        .padding(6)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max($0, 1) }
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 4)
+        .simultaneousGesture(swipe)
+        .sensoryFeedback(.selection, trigger: store.tab)
+        .opacity(keyboard ? 0 : 1)
+        .frame(height: keyboard ? 0 : nil)
+        .clipped()
+        .animation(.snappy(duration: 0.25), value: keyboard)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
+    }
+
+    private func item(_ tab: AppTab) -> some View {
+        let selected = store.tab == tab
+        return icon(tab, selected: selected)
+            .foregroundStyle(selected ? Color.omp.texto : Color.omp.texto3)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background {
+                if selected {
+                    Capsule().fill(Color.omp.pestanaSel)
+                        .frame(width: 68, height: 44)
+                        .matchedGeometryEffect(id: "pill", in: pill)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { select(tab) }
+            .onLongPressGesture(minimumDuration: 0.35) {
+                withAnimation(.spring(duration: 0.35, bounce: 0.2)) { store.peek = tab }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityLabel(tab.label)
+            .accessibilityIdentifier("tab.\(tab.rawValue)")
+            .accessibilityAction(named: "Recientes") { store.peek = tab }
+    }
+
+    @ViewBuilder private func icon(_ tab: AppTab, selected: Bool) -> some View {
+        switch tab {
+        case .chat: CIcon(selected ? .chatsFill : .chatsOutline, size: 22)
+        case .projects: CIcon(selected ? .projectsFill : .projectsOutline, size: 22)
+        case .code:
+            if selected { CodeTabGlyph(size: 22) } else { CIcon(.codeSquare, size: 22) }
+        case .artifacts: CIcon(.artifacts, size: 22)
+        }
+    }
+
+    /// Tocar la pestaña ya elegida vuelve a su pantalla principal, como en iOS.
+    private func select(_ tab: AppTab) {
+        withAnimation(.spring(duration: 0.3, bounce: 0.15)) {
+            if store.tab == tab { store.paths[tab] = [] }
+            store.tab = tab
+        }
+    }
+
+    /// Deslizar el dedo por la barra va cambiando de pestaña.
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                let index = Int((value.location.x / width) * CGFloat(AppTab.allCases.count))
+                let tab = AppTab.allCases[min(max(index, 0), AppTab.allCases.count - 1)]
+                if tab != store.tab {
+                    withAnimation(.spring(duration: 0.3, bounce: 0.15)) { store.tab = tab }
+                }
+            }
+    }
+}
+
+/// Menú de pulsación larga sobre una pestaña: recientes y «Nuevo…».
+struct TabPeek: View {
+    @Environment(AppStore.self) private var store
+    let tab: AppTab
+
+    private struct Recent: Identifiable {
+        let id: String
+        let title: String
+        let route: Route
+    }
+
+    private var recents: [Recent] {
+        switch tab {
+        case .chat:
+            store.sessions.prefix(5).map {
+                Recent(id: $0.id, title: $0.displayTitle, route: .session(id: $0.id, title: $0.displayTitle, draft: nil))
+            }
+        case .projects:
+            store.projects.prefix(5).map { Recent(id: $0.cwd, title: $0.name, route: .project($0.cwd)) }
+        case .code:
+            store.liveHosts.prefix(5).map { Recent(id: $0.id, title: $0.displayTitle, route: .live($0, draft: nil)) }
+        case .artifacts:
+            store.artifacts.prefix(5).map { Recent(id: $0.id, title: $0.name, route: .artifact($0)) }
+        }
+    }
+
+    private var newLabel: String? {
+        switch tab {
+        case .chat: "Nuevo chat"
+        case .projects: "Nuevo proyecto"
+        case .code: "Nueva sesión de código"
+        case .artifacts: nil
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .onTapGesture { close() }
+                .accessibilityLabel("Cerrar")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityIdentifier("peek.dismiss")
+            VStack(alignment: .leading, spacing: 0) {
+                if recents.isEmpty {
+                    Text("Nada reciente")
+                        .font(.claude(size: 15))
+                        .foregroundStyle(Color.omp.texto2)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 14)
+                } else {
+                    Text("Recientes")
+                        .font(.claude(size: 13, weight: .medium))
+                        .foregroundStyle(Color.omp.texto2)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 14)
+                        .padding(.bottom, 4)
+                    ForEach(recents) { recent in
+                        row(recent.title, icon: nil, id: "peek.recent.\(recent.id)") {
+                            store.paths[tab] = [recent.route]
+                            store.tab = tab
+                            close()
+                        }
+                    }
+                }
+                if let newLabel {
+                    Divider().overlay(Color.omp.separador).padding(.horizontal, 18)
+                    row(newLabel, icon: tab == .chat ? .pencil : .plusCircle, id: "peek.new") { startNew() }
+                }
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: 340, alignment: .leading)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .padding(.horizontal, 24)
+            .padding(.bottom, 8)
+            .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func row(_ title: String, icon: CI?, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                if let icon { CIcon(icon, size: 20) }
+                Text(title).font(.claude(size: 17)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Color.omp.texto)
+            .padding(.horizontal, 18)
+            .frame(minHeight: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
+    private func startNew() {
+        close()
+        switch tab {
+        case .chat: store.showRoot(.chat)
+        case .projects: store.sheet = .newProject
+        case .code: store.sheet = .newLive(nil)
+        case .artifacts: break
+        }
+    }
+
+    private func close() {
+        withAnimation(.spring(duration: 0.3)) { store.peek = nil }
+    }
+}

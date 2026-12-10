@@ -18,8 +18,17 @@ final class DesignSmokeTests: XCTestCase {
         add(attachment)
     }
 
+    /// Inicio → ☰ → lista de chats.
+    private func openChatsList() {
+        let chats = element("home.chats")
+        XCTAssertTrue(chats.waitForExistence(timeout: 30))
+        chats.tap()
+    }
+
+    /// Inicio → lista de chats → conversación `chat`.
     private func openChat(expectsDialog: Bool = false) {
-        let row = app.buttons["session.chat"]
+        openChatsList()
+        let row = element("session.chat")
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         row.tap()
         if !expectsDialog {
@@ -40,7 +49,7 @@ final class DesignSmokeTests: XCTestCase {
     }
 
     private func openCode() {
-        let tab = app.tabBars.buttons["Code"]
+        let tab = app.buttons["tab.code"]
         XCTAssertTrue(tab.waitForExistence(timeout: 30))
         tab.tap()
         XCTAssertTrue(element("live.machine.servidor").waitForExistence(timeout: 10))
@@ -56,22 +65,26 @@ final class DesignSmokeTests: XCTestCase {
 
     func testListSearchAndLightAppearance() {
         launch()
-        XCTAssertTrue(app.buttons["session.external"].waitForExistence(timeout: 15))
+        openChatsList()
+        XCTAssertTrue(element("session.external").waitForExistence(timeout: 15))
         shot("01-lista-oscura")
-        let search = app.textFields.matching(NSPredicate(format: "placeholderValue CONTAINS[c] 'Buscar'")).firstMatch
+        let field = app.textFields["sessions.search"]
+        let search = field.exists ? field : app.searchFields.firstMatch
         XCTAssertTrue(search.exists)
         search.tap()
         search.typeText("Immich")
-        XCTAssertTrue(app.buttons["session.live"].exists)
-        XCTAssertFalse(app.buttons["session.external"].exists)
+        XCTAssertTrue(element("session.live").exists)
+        XCTAssertFalse(element("session.external").exists)
         app.terminate()
         launch(appearance: "light")
-        XCTAssertTrue(app.buttons["session.external"].waitForExistence(timeout: 15))
+        openChatsList()
+        XCTAssertTrue(element("session.external").waitForExistence(timeout: 15))
         shot("11-lista-clara")
     }
 
     func testOfflineOffersRecovery() {
         launch("/offline")
+        openChatsList()
         XCTAssertTrue(app.staticTexts["Estás sin conexión"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Reintentar'")).firstMatch.exists)
         shot("02-sin-conexion")
@@ -138,17 +151,20 @@ final class DesignSmokeTests: XCTestCase {
 
     func testModelAndConversationSheets() {
         launch()
-        XCTAssertTrue(app.buttons["Nueva conversación"].waitForExistence(timeout: 15))
-        app.buttons["Nueva conversación"].tap()
-        XCTAssertTrue(app.staticTexts["Carpeta de trabajo"].waitForExistence(timeout: 5))
+        openChatsList()
+        XCTAssertTrue(element("sessions.new").waitForExistence(timeout: 15))
+        element("sessions.new").tap()
+        XCTAssertTrue(element("newSession.folder").waitForExistence(timeout: 5))
         shot("08-nueva-conversacion")
-        app.buttons["Cancelar"].tap()
-        app.buttons["Ajustes"].tap()
-        XCTAssertTrue(app.staticTexts["Servidor"].waitForExistence(timeout: 5))
+        element("newSession.cancel").tap()
+        element("sessions.settings").tap()
+        XCTAssertTrue(element("settings.server").waitForExistence(timeout: 5))
         shot("09-ajustes")
-        let cancel = app.buttons["Cancelar"]
-        if cancel.exists { cancel.tap() } else { app.buttons["Listo"].tap() }
-        openChat()
+        element("settings.done").tap()
+        let row = element("session.chat")
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.tap()
+        XCTAssertTrue(element("chat-input").waitForExistence(timeout: 15))
         // shortcut: XCTest/iOS 18.5 no resuelve el hit point AX de Menu; revisar con un SDK nuevo.
         app.buttons["chat-menu"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         shot("05-menu-chat")
@@ -234,5 +250,85 @@ final class DesignSmokeTests: XCTestCase {
         shot("16-code-nueva")
         element("live.newsheet.start").tap()
         XCTAssertTrue(element("chat-input").waitForExistence(timeout: 15))
+    }
+
+    func testHomeLightAndDark() {
+        launch()
+        XCTAssertTrue(element("home.greeting").waitForExistence(timeout: 30))
+        shot("17-inicio-oscuro")
+        app.terminate()
+        launch(appearance: "light")
+        XCTAssertTrue(element("home.greeting").waitForExistence(timeout: 30))
+        shot("18-inicio-claro")
+    }
+
+    func testProjectsTabOpensProject() {
+        launch()
+        let tab = app.buttons["tab.projects"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 30))
+        tab.tap()
+        let project = element("project./home/jorlo/omp-server")
+        XCTAssertTrue(project.waitForExistence(timeout: 15))
+        shot("19-proyectos")
+        project.tap()
+        XCTAssertTrue(text("omp-server").waitForExistence(timeout: 10))
+        shot("20-proyecto")
+    }
+
+    func testArtifactsListAndDetail() {
+        launch()
+        let tab = app.buttons["tab.artifacts"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 30))
+        tab.tap()
+        let swift = element("artifact.chat|/home/jorlo/omp-server/Sources/Reconexion.swift")
+        let markdown = element("artifact.chat|/home/jorlo/omp-server/NOTAS.md")
+        XCTAssertTrue(swift.waitForExistence(timeout: 15))
+        XCTAssertTrue(markdown.exists)
+        XCTAssertTrue(element("artifact.external|/home/jorlo/casa-ha/migrar_sensores.py").exists)
+        shot("21-artefactos-lista")
+        swift.tap()
+        XCTAssertTrue(element("artifact.copy").waitForExistence(timeout: 15))
+        XCTAssertTrue(element("artifact.share").exists)
+        XCTAssertTrue(text("final class Reconexion").waitForExistence(timeout: 10))
+        shot("22-artefacto-codigo")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(markdown.waitForExistence(timeout: 10))
+        markdown.tap()
+        XCTAssertTrue(text("Qué pasa").waitForExistence(timeout: 15))
+        shot("23-artefacto-markdown")
+        let open = element("artifact.openChat")
+        XCTAssertTrue(open.exists)
+        open.tap()
+        XCTAssertTrue(element("chat-input").waitForExistence(timeout: 15))
+    }
+
+    func testComposerPlusMenu() {
+        launch()
+        openChat()
+        // shortcut: igual que chat-menu, el hit point AX de un Menu no se resuelve; se toca por coordenadas.
+        element("chat-photos").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // El menú se anima al abrirse: esperar a que termine antes de capturar.
+        Thread.sleep(forTimeInterval: 1)
+        shot("24-menu-mas")
+    }
+
+    func testChatTabLongPressShowsPeek() {
+        launch()
+        let tab = app.buttons["tab.chat"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 30))
+        XCTAssertTrue(element("peek.new").waitForNonExistence(timeout: 1))
+        tab.press(forDuration: 1.0)
+        XCTAssertTrue(element("peek.new").waitForExistence(timeout: 10))
+        XCTAssertTrue(element("peek.recent.chat").waitForExistence(timeout: 10))
+        shot("25-pestana-pulsacion-larga")
+        element("peek.dismiss").tap()
+        XCTAssertTrue(element("peek.new").waitForNonExistence(timeout: 5))
+    }
+
+    func testContextRingIsVisible() {
+        launch()
+        openChat()
+        XCTAssertTrue(element("chat-context").waitForExistence(timeout: 15))
+        shot("26-chat-anillo-contexto")
     }
 }

@@ -32,7 +32,9 @@ import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 OMP = os.environ.get("OMP_BIN", os.path.expanduser("~/.local/bin/omp"))
 SESSIONS = os.path.expanduser(os.environ.get("OMP_SESSIONS", "~/.omp/agent/sessions"))
@@ -300,6 +302,86 @@ def list_sessions(limit=400):
         if len(out) >= limit:
             break
     return out
+
+
+# ---- artefactos: ficheros que omp escribió con la herramienta write ------------------------------
+
+_art_cache = {}
+LANGS = {"py": "python", "swift": "swift", "js": "javascript", "ts": "typescript", "md": "markdown", "json": "json",
+         "yml": "yaml", "yaml": "yaml", "sh": "bash", "html": "html", "css": "css", "xml": "xml", "go": "go", "rs": "rust"}
+
+
+def _writes(path):
+    """Rutas escritas en una sesión → (marca de tiempo, tamaño). Cacheado por mtime."""
+    st = os.stat(path)
+    hit = _art_cache.get(path)
+    if hit and hit[0] == st.st_mtime:
+        return hit[1]
+    found = {}
+    for o in _write_calls(path):
+        p, ts, content = o
+        found[p] = (ts, len(content.encode()))
+    _art_cache[path] = (st.st_mtime, found)
+    return found
+
+
+def _write_calls(path):
+    with open(path, "rb") as fh:
+        for line in fh:
+            if b'"name":"write"' not in line:
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            for c in (o.get("message") or {}).get("content") or []:
+                if not isinstance(c, dict) or c.get("type") != "toolCall" or c.get("name") != "write":
+                    continue
+                a = c.get("arguments") or {}
+                p, content = a.get("path"), a.get("content")
+                if isinstance(p, str) and isinstance(content, str) and "://" not in p:
+                    yield p, _epoch(o.get("timestamp")), content
+
+
+def _epoch(ts):
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return 0.0
+
+
+def _lang(p):
+    return LANGS.get(os.path.splitext(p)[1].lstrip(".").lower())
+
+
+def list_artifacts(limit=300):
+    out = []
+    for s in list_sessions(limit=200):
+        sp = session_path(s["id"])
+        if not sp:
+            continue
+        try:
+            writes = _writes(sp)
+        except OSError:
+            continue
+        for p, (ts, size) in writes.items():
+            out.append({"sessionId": s["id"], "sessionTitle": s["title"], "path": p, "name": os.path.basename(p) or p,
+                        "lang": _lang(p), "size": size, "updated": ts or s["updated"]})
+    out.sort(key=lambda a: a["updated"], reverse=True)
+    return out[:limit]
+
+
+def artifact_content(sid, path):
+    sp = session_path(sid or "")
+    if not sp:
+        return 404, {"error": "conversación no encontrada"}
+    last = None
+    for p, _, content in _write_calls(sp):
+        if p == path:
+            last = content
+    if last is None:
+        return 404, {"error": "artefacto no encontrado"}
+    return 200, {"path": path, "content": last, "lang": _lang(path)}
 
 
 # ---- varias máquinas: sesiones omp vivas (collab) --------------------------------------------
@@ -614,6 +696,11 @@ class Handler(BaseHTTPRequestHandler):
                 if a:
                     self._events(a)
                 return
+            if parts == ["api", "artifacts"]:
+                return self._json(200, {"artifacts": list_artifacts()})
+            if parts == ["api", "artifacts", "content"]:
+                q = parse_qs(self.path.partition("?")[2])
+                return self._reply(*artifact_content(q.get("session", [""])[0], q.get("path", [""])[0]))
             if parts[:2] in (["api", "live"], ["api", "machines"]):
                 return self._reply(*get_live(parts))
             self._json(404, {"error": "ruta desconocida"})

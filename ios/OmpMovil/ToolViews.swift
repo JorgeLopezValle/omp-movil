@@ -9,6 +9,19 @@ struct ToolEntry: Identifiable {
     var summary: String? {
         block.intent ?? block.args?["command"]?.stringValue ?? block.args?["path"]?.stringValue ?? block.args?["pattern"]?.stringValue
     }
+    /// Icono de la fuente de Claude según la herramienta (bash, read, edit, grep, fetch…).
+    var icon: CI {
+        let n = name.lowercased()
+        if n.contains("bash") || n.contains("shell") || n.contains("exec") || n.contains("python") || n.contains("eval") { return .terminal }
+        if n.contains("web") || n.contains("fetch") || n.contains("browser") || n.contains("http") || n.contains("url") { return .globe }
+        if n.contains("grep") || n.contains("find") || n.contains("glob") || n.contains("search") || n.contains("recall") { return .search }
+        if n.contains("todo") { return .check }
+        if n.contains("edit") || n.contains("write") || n.contains("patch") || n.contains("replace") { return .pencil }
+        if n.contains("read") { return .file }
+        if n == "ls" || n.contains("dir") { return .folder }
+        if n.contains("task") || n.contains("agent") { return .code }
+        return .wrench
+    }
     var status: String {
         guard let state else { return "Sin resultado" }
         if state.running { return "En ejecución" }
@@ -33,42 +46,43 @@ struct ToolGroupView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             if entries.count > 1 {
-                Button { withAnimation(.snappy) { expanded.toggle() } } label: {
+                Button { withAnimation(.snappy(duration: 0.3)) { expanded.toggle() } } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: "terminal")
-                            .font(.claude(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.omp.acento)
-                            .frame(width: 26, height: 26)
-                            .background(Color.omp.veloAcento, in: Circle())
+                        if running {
+                            ProgressView().controlSize(.small).frame(width: 20, height: 20)
+                        } else {
+                            CIcon(errors > 0 ? .xmark : .squares, size: 16)
+                                .foregroundStyle(errors > 0 ? Color.omp.error : Color.omp.texto3)
+                        }
                         Text("\(entries.count) herramientas")
-                            .font(.claude(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.omp.texto)
+                            .font(.claude(size: 15, weight: .medium))
+                            .foregroundStyle(Color.omp.texto2)
                             .fixedSize(horizontal: true, vertical: false)
                         if errors > 0 {
                             Text("\(errors) con error")
-                                .font(.claude(size: 12))
+                                .font(.claude(size: 13))
                                 .foregroundStyle(Color.omp.error)
                                 .lineLimit(1)
                         } else if !expanded {
                             Text(entries.map(\.name).joined(separator: " · "))
-                                .font(.claudeMono(size: 12))
+                                .font(.claude(size: 14))
                                 .foregroundStyle(Color.omp.texto3)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
                         if succeeded {
-                            Image(systemName: "checkmark")
+                            CIcon(.check, size: 14)
                                 .foregroundStyle(Color.omp.exito)
                         }
-                        Image(systemName: "chevron.right")
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                        CIcon(.chevronRight, size: 12, weight: .semibold)
                             .foregroundStyle(Color.omp.texto3)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
                     }
-                    .font(.claude(size: 13, weight: .semibold))
                     .padding(.horizontal, 12)
-                    .frame(minHeight: 46)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .background(Color.omp.superficie, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -78,18 +92,11 @@ struct ToolGroupView: View {
                 .accessibilityIdentifier("tools-group-\(entries.first?.id ?? "empty")")
             }
             ForEach(visible) { entry in
-                if entries.count > 1 {
-                    Divider().overlay(Color.omp.separador).padding(.horizontal, 12)
-                }
                 ToolRow(entry: entry)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
         }
-        .background(Color.omp.superficie, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(running ? Color.omp.acento.opacity(0.3) : Color.omp.separador.opacity(0.55))
-                .allowsHitTesting(false)
-        }
+        .animation(.snappy(duration: 0.3), value: expanded)
     }
 
     private var groupStatus: String {
@@ -102,32 +109,37 @@ struct ToolGroupView: View {
     }
 }
 
+/// Fila compacta de una herramienta: icono, nombre y resumen de una línea; al tocarla se despliega en una tarjeta.
 private struct ToolRow: View {
     let entry: ToolEntry
     @State private var expanded = false
 
+    private var failed: Bool { entry.state?.isError == true }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.snappy) { expanded.toggle() } } label: {
+            Button { withAnimation(.snappy(duration: 0.3)) { expanded.toggle() } } label: {
                 HStack(spacing: 10) {
-                    statusIcon.frame(width: 16)
+                    statusIcon.frame(width: 20, height: 20)
                     Text(entry.name)
-                        .font(.claudeMono(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.omp.acentoTexto)
+                        .font(.claude(size: 15, weight: .medium))
+                        .foregroundStyle(failed ? Color.omp.error : Color.omp.texto2)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     if let summary = entry.summary {
                         Text(summary)
-                            .font(.claudeMono(size: 12))
-                            .foregroundStyle(Color.omp.texto2)
+                            .font(.claude(size: 15))
+                            .foregroundStyle(Color.omp.texto3)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.claude(size: 11, weight: .semibold))
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    CIcon(.chevronRight, size: 12, weight: .semibold)
                         .foregroundStyle(Color.omp.texto3)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .padding(.horizontal, 12)
-                .frame(minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -136,49 +148,50 @@ private struct ToolRow: View {
             .accessibilityHint("Mostrar u ocultar argumentos y salida")
             .accessibilityIdentifier("tool-\(entry.id)")
             if expanded {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
                     ToolTextPreview(title: "Argumentos", text: entry.block.args?.pretty ?? entry.block.text)
                     if let state = entry.state {
                         if !state.output.isEmpty {
                             ToolTextPreview(title: "Salida", text: state.output, isError: state.isError)
                         } else {
                             Text(state.running ? "Esperando salida…" : "Sin salida")
-                                .font(.claude(.caption))
+                                .font(.claude(.footnote))
                                 .foregroundStyle(Color.omp.texto3)
                         }
                     } else {
                         Text("Sin resultado disponible")
-                            .font(.claude(.caption))
+                            .font(.claude(.footnote))
                             .foregroundStyle(Color.omp.texto3)
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
-            } else if entry.state?.isError == true, let output = entry.state?.output, !output.isEmpty {
+                .transition(.opacity)
+            } else if failed, let output = entry.state?.output, !output.isEmpty {
+                // Los errores se ven sin desplegar.
                 Text(output)
-                    .font(.claudeMono(size: 11.5))
+                    .font(.claudeMono(size: 12))
                     .foregroundStyle(Color.omp.error)
-                    .lineLimit(2)
-                    .padding(.leading, 38)
+                    .lineLimit(3)
+                    .padding(.leading, 42)
                     .padding(.trailing, 12)
                     .padding(.bottom, 10)
             }
         }
+        .background(
+            expanded ? Color.omp.superficie : (failed ? Color.omp.error.opacity(0.08) : Color.omp.superficie.opacity(0.7)),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     @ViewBuilder private var statusIcon: some View {
-        if let state = entry.state {
-            if state.running {
-                ProgressView().controlSize(.small).tint(Color.omp.acento)
-            } else {
-                Image(systemName: state.isError ? "exclamationmark.circle" : "checkmark")
-                    .font(.claude(size: 13, weight: .semibold))
-                    .foregroundStyle(state.isError ? Color.omp.error : Color.omp.exito)
-            }
+        if let state = entry.state, state.running {
+            ProgressView().controlSize(.small).tint(Color.omp.texto2)
+        } else if failed {
+            CIcon(.xmark, size: 16, weight: .semibold).foregroundStyle(Color.omp.error)
         } else {
-            Image(systemName: "wrench.and.screwdriver")
-                .font(.claude(size: 12))
-                .foregroundStyle(Color.omp.texto3)
+            CIcon(entry.icon, size: 16).foregroundStyle(Color.omp.texto3)
         }
     }
 }
@@ -193,25 +206,24 @@ private struct ToolTextPreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title.uppercased())
-                .font(.claude(size: 11, weight: .semibold))
-                .tracking(0.4)
+            Text(title)
+                .font(.claude(size: 13, weight: .medium))
                 .foregroundStyle(Color.omp.texto3)
-            ScrollView(.horizontal) {
+            ScrollView(.horizontal, showsIndicators: false) {
                 Text(lines.prefix(12).joined(separator: "\n"))
-                    .font(.claudeMono(size: 11.5))
+                    .font(.claudeMono(size: 12))
                     .foregroundStyle(isError ? Color.omp.error : Color.omp.texto2)
                     .fixedSize(horizontal: true, vertical: true)
                     .textSelection(.enabled)
                     .padding(12)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.omp.codigoFondo, in: RoundedRectangle(cornerRadius: 12))
+            .background(Color.omp.codigoFondo, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if lines.count > 12 {
                 Button { showFull = true } label: {
                     Text("Ver todo (\(lines.count) líneas)")
-                        .font(.claude(.caption).weight(.semibold))
-                        .foregroundStyle(Color.omp.acento)
+                        .font(.claude(size: 14, weight: .medium))
+                        .foregroundStyle(Color.omp.texto)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
@@ -249,15 +261,18 @@ private struct ToolFullOutput: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Cerrar") { dismiss() }
-                        .accessibilityIdentifier("full-output-close")
+                    Button { dismiss() } label: {
+                        CIcon(.xmark, size: 18).foregroundStyle(Color.omp.texto)
+                    }
+                    .accessibilityLabel("Cerrar")
+                    .accessibilityIdentifier("full-output-close")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         UIPasteboard.general.string = text
                         copied = true
                     } label: {
-                        Label(copied ? "Copiado" : "Copiar todo", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        CIcon(copied ? .check : .copy, size: 18).foregroundStyle(Color.omp.texto)
                     }
                     .accessibilityLabel(copied ? "Contenido copiado" : "Copiar todo el contenido")
                     .accessibilityIdentifier("full-output-copy")

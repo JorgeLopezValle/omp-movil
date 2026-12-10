@@ -20,6 +20,10 @@ extension Color {
         static let error = Color("error")
         static let marca = Color("marca")
         static let parar = Color("parar")
+        static let compositor = Color("compositor")
+        static let compositorBorde = Color("compositorBorde")
+        static let circulo = Color("circulo")
+        static let pestanaSel = Color("pestanaSel")
     }
 }
 
@@ -58,6 +62,10 @@ extension Font {
     static func claudeMono(size: CGFloat, weight: Weight = .regular) -> Font {
         .custom(monoName, fixedSize: size).weight(weight)
     }
+    /// Serif de los saludos y títulos grandes de la app oficial.
+    static func claudeSerif(size: CGFloat) -> Font {
+        .custom(serifName, fixedSize: size)
+    }
 }
 
 /// Asterisco de Claude; gira mientras el agente trabaja, como en la app oficial.
@@ -86,8 +94,6 @@ extension View {
             .foregroundStyle(Color.omp.texto)
             .tint(Color.omp.acento)
             .background(Color.omp.fondo.ignoresSafeArea())
-            .toolbarBackground(Color.omp.fondo, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
     }
 
     func ompSheet() -> some View {

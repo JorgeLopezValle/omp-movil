@@ -6,9 +6,11 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Versión de Xcode
+        run: xcodebuild -version
       - name: Generar proyecto
         run: brew install xcodegen && cd ios && xcodegen
       - name: Comprobar interfaz en iPhone simulado
@@ -19,7 +21,17 @@ jobs:
           smoke-venv/bin/python Smoke/fixture_server.py &
           FIXTURE_PID=$!
           trap 'kill "$FIXTURE_PID"' EXIT
-          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for devices in d["devices"].values() for x in devices if x["name"].startswith("iPhone 16")))')
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          todos = [x for devs in d["devices"].values() for x in devs if x["isAvailable"]]
+          for ok in (lambda n: n == "iPhone 17 Pro Max", lambda n: n.startswith("iPhone 17"), lambda n: n.startswith("iPhone")):
+              for x in todos:
+                  if ok(x["name"]):
+                      print(x["udid"]); sys.exit(0)
+          sys.exit("No hay ningún iPhone simulado disponible")
+          ')
+          echo "Simulador: $DEVICE"
           xcodebuild -project OmpMovil.xcodeproj -scheme OmpMovil -configuration Debug \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath smoke-build \
             -resultBundlePath Smoke.xcresult -parallel-testing-enabled NO test

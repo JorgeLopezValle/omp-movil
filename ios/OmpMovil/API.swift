@@ -57,6 +57,26 @@ struct Machine: Decodable, Identifiable, Hashable {
     var id: String { name }
 }
 
+/// Fichero que omp escribió con la herramienta `write` en una conversación.
+struct Artifact: Decodable, Identifiable, Hashable {
+    let sessionId: String
+    let sessionTitle: String?
+    let path: String
+    let name: String
+    let lang: String?
+    let size: Int
+    let updated: Double
+
+    var id: String { "\(sessionId)|\(path)" }
+    var date: Date { Date(timeIntervalSince1970: updated) }
+}
+
+struct ArtifactContent: Decodable {
+    let path: String
+    let content: String
+    let lang: String?
+}
+
 /// Cliente de la pasarela omp-movil del servidor.
 struct API {
     let base: URL
@@ -69,8 +89,13 @@ struct API {
         self.token = token
     }
 
-    private func request(_ path: String, method: String = "GET", body: JSON? = nil, timeout: TimeInterval = 60) -> URLRequest {
-        var r = URLRequest(url: base.appendingPathComponent(path), timeoutInterval: timeout)
+    private func request(_ path: String, method: String = "GET", body: JSON? = nil, timeout: TimeInterval = 60, query: [URLQueryItem] = []) -> URLRequest {
+        var url = base.appendingPathComponent(path)
+        if !query.isEmpty, var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            c.queryItems = query
+            url = c.url ?? url
+        }
+        var r = URLRequest(url: url, timeoutInterval: timeout)
         r.httpMethod = method
         r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
@@ -80,8 +105,8 @@ struct API {
         return r
     }
 
-    private func send(_ path: String, method: String = "GET", body: JSON? = nil, timeout: TimeInterval = 60) async throws -> Data {
-        let (data, resp) = try await URLSession.shared.data(for: request(path, method: method, body: body, timeout: timeout))
+    private func send(_ path: String, method: String = "GET", body: JSON? = nil, timeout: TimeInterval = 60, query: [URLQueryItem] = []) async throws -> Data {
+        let (data, resp) = try await URLSession.shared.data(for: request(path, method: method, body: body, timeout: timeout, query: query))
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
             throw APIError(message: JSON.parse(data)?["error"]?.stringValue ?? "HTTP \(code)")
@@ -168,5 +193,15 @@ struct API {
     /// Avisa de que un chat está en primer plano; los errores no importan.
     func presence(_ key: String) async {
         _ = try? await send("api/presence", method: "POST", body: ["key": .string(key)], timeout: 10)
+    }
+
+    func artifacts() async throws -> [Artifact] {
+        struct R: Decodable { let artifacts: [Artifact] }
+        return try JSONDecoder().decode(R.self, from: try await send("api/artifacts", timeout: 30)).artifacts
+    }
+
+    func artifact(_ a: Artifact) async throws -> ArtifactContent {
+        let q = [URLQueryItem(name: "session", value: a.sessionId), URLQueryItem(name: "path", value: a.path)]
+        return try JSONDecoder().decode(ArtifactContent.self, from: try await send("api/artifacts/content", timeout: 30, query: q))
     }
 }

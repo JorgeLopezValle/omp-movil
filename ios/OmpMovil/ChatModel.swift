@@ -55,6 +55,7 @@ final class ChatModel {
     var dialog: JSON?
     var notice: String?
     var hiddenCount = 0
+    var contextPercent: Double?   // uso de contexto 0–100 (get_state.contextUsage.percent)
     private var liveKeys: [String: String] = [:]   // messageId del stream -> Msg.id
     private var stream: Task<Void, Never>?
 
@@ -168,6 +169,7 @@ final class ChatModel {
                               name: m["name"]?.stringValue ?? m["id"]?.stringValue ?? "")
         }
         thinking = s["thinkingLevel"]?.stringValue ?? ""
+        contextPercent = s["contextUsage"]?["percent"]?.doubleValue
         busy = (s["isStreaming"]?.boolValue ?? false) || (s["isCompacting"]?.boolValue ?? false)
         if let q = s["queuedMessages"] { queued = queueTexts(q) }
         if let sid = s["sessionId"]?.stringValue, sid != sessionId, !forkWarned {

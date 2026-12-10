@@ -1,73 +1,86 @@
 import MarkdownUI
 import SwiftUI
 
+/// Tema de las respuestas del agente: misma tipografía y ritmo que el texto de la app de Claude.
 extension Theme {
     static let omp = Theme()
         .text {
-            FontFamily(.custom(Font.serifName))
+            FontFamily(.custom(Font.sansName))
             ForegroundColor(Color.omp.texto)
-            FontSize(16)
+            FontSize(17)
         }
         .code {
             FontFamily(.custom(Font.monoName))
-            FontSize(.em(0.88))
-            ForegroundColor(Color.omp.acentoTexto)
+            FontSize(.em(0.86))
+            ForegroundColor(Color.omp.texto)
             BackgroundColor(Color.omp.elevada)
         }
         .strong { FontWeight(.semibold) }
         .link { ForegroundColor(Color.omp.acento) }
         .heading1 { configuration in
             configuration.label
-                .markdownMargin(top: 20, bottom: 8)
-                .markdownTextStyle { FontWeight(.bold); FontSize(.em(1.375)) }
+                .relativeLineSpacing(.em(0.2))
+                .markdownMargin(top: 22, bottom: 8)
+                .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1.3)) }
         }
         .heading2 { configuration in
             configuration.label
-                .markdownMargin(top: 18, bottom: 8)
-                .markdownTextStyle { FontWeight(.bold); FontSize(.em(1.25)) }
+                .relativeLineSpacing(.em(0.2))
+                .markdownMargin(top: 20, bottom: 8)
+                .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1.18)) }
         }
         .heading3 { configuration in
             configuration.label
+                .relativeLineSpacing(.em(0.2))
                 .markdownMargin(top: 16, bottom: 6)
-                .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1.125)) }
+                .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1.06)) }
+        }
+        .heading4 { configuration in
+            configuration.label
+                .markdownMargin(top: 14, bottom: 6)
+                .markdownTextStyle { FontWeight(.semibold) }
         }
         .paragraph { configuration in
             configuration.label
-                .relativeLineSpacing(.em(0.5))
-                .markdownMargin(top: 0, bottom: 12)
+                .relativeLineSpacing(.em(0.3))
+                .markdownMargin(top: 0, bottom: 14)
+        }
+        .list { configuration in
+            configuration.label.markdownMargin(top: 0, bottom: 6)
         }
         .listItem { configuration in
-            configuration.label.markdownMargin(top: .em(0.25))
+            configuration.label.markdownMargin(top: .em(0.3))
         }
         .blockquote { configuration in
-            HStack(spacing: 12) {
-                Capsule().fill(Color.omp.acento.opacity(0.5)).frame(width: 3)
+            HStack(spacing: 14) {
+                Capsule().fill(Color.omp.texto3.opacity(0.55)).frame(width: 3)
                 configuration.label.markdownTextStyle { ForegroundColor(Color.omp.texto2) }
             }
-            .markdownMargin(top: 0, bottom: 12)
+            .fixedSize(horizontal: false, vertical: true)
+            .markdownMargin(top: 0, bottom: 14)
         }
         .codeBlock { configuration in
             OmpCodeBlock(configuration: configuration)
         }
+        // Como en la app de Claude: filas separadas por una línea fina, sin rayas ni marco.
         .table { configuration in
             configuration.label
-                .markdownTableBorderStyle(.init(color: Color.omp.separador))
-                .markdownTableBackgroundStyle(.alternatingRows(Color.omp.superficie, Color.clear))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .markdownMargin(top: 0, bottom: 14)
+                .markdownTableBorderStyle(.init(.insideHorizontalBorders, color: Color.omp.separador, width: 1))
+                .markdownTableBackgroundStyle(.clear)
+                .markdownMargin(top: 0, bottom: 16)
         }
         .tableCell { configuration in
             configuration.label
                 .markdownTextStyle {
                     if configuration.row == 0 { FontWeight(.semibold) }
-                    FontSize(.em(0.875))
+                    FontSize(.em(0.94))
                 }
-                .padding(.vertical, 9)
-                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .padding(.trailing, 12)
         }
         .thematicBreak {
             Divider().overlay(Color.omp.separador)
-                .markdownMargin(top: 16, bottom: 16)
+                .markdownMargin(top: 18, bottom: 18)
         }
 }
 
@@ -77,46 +90,58 @@ private struct OmpCodeBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Text(configuration.language ?? "código")
-                    .font(.claudeMono(.caption))
+                    .font(.claudeMono(size: 12))
                     .foregroundStyle(Color.omp.texto3)
-                Spacer()
+                Spacer(minLength: 0)
                 Button {
                     UIPasteboard.general.string = configuration.content
                     copied = true
                 } label: {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.claude(size: 13))
-                        .frame(width: 44, height: 44)
+                    HStack(spacing: 4) {
+                        CIcon(copied ? .check : .copy, size: 14)
+                        Text(copied ? "Copiado" : "Copiar")
+                            .font(.claude(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(Color.omp.texto2)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.omp.texto2)
                 .accessibilityLabel(copied ? "Código copiado" : "Copiar código")
                 .accessibilityIdentifier("copy-code")
             }
             .padding(.leading, 14)
             .padding(.trailing, 6)
-            .frame(minHeight: 44)
-            Divider().overlay(Color.omp.separador)
-            ScrollView(.horizontal) {
+            .frame(minHeight: 36)
+            ScrollView(.horizontal, showsIndicators: false) {
                 configuration.label
-                    .relativeLineSpacing(.em(0.4))
+                    .relativeLineSpacing(.em(0.35))
                     .markdownTextStyle {
                         FontFamily(.custom(Font.monoName))
-                        FontSize(.em(0.78))
+                        FontSize(.em(0.8))
                     }
                     .fixedSize(horizontal: true, vertical: false)
                     .textSelection(.enabled)
-                    .padding(14)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 2)
+                    .padding(.bottom, 14)
             }
         }
-        .background(Color.omp.codigoFondo, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color.omp.codigoFondo, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.omp.separador)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.omp.separador.opacity(0.6))
         }
-        .markdownMargin(top: 4, bottom: 14)
+        .markdownMargin(top: 4, bottom: 16)
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.6))
+            copied = false
+        }
+        .sensoryFeedback(.success, trigger: copied) { _, new in new }
         .onChange(of: configuration.content) { copied = false }
     }
 }

@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from websockets.asyncio.server import serve
@@ -62,6 +63,18 @@ LIVE = {
 }
 DIRS = {"servidor": ["/home/jorlo/omp-movil", "/home/jorlo/kodi"], "P1": ["/home/jorlo/proyectos"], "P2": []}
 spawned = 0
+
+# Ficheros que omp "escribió" en las sesiones de ejemplo: (sesión, título, ruta, lang, contenido, antigüedad en s)
+ARTIFACTS = [
+    ("chat", "Arreglar la reconexión del websocket al volver de segundo plano", "/home/jorlo/omp-server/Sources/Reconexion.swift", "swift",
+     "import Foundation\n\n/// Reconecta el socket al volver a primer plano.\nfinal class Reconexion {\n    private var intentos = 0\n\n    func reconectar(cliente: ClientWS) async {\n        intentos += 1\n        guard intentos < 5 else { return }\n        await cliente.reconnect()\n        // Línea larga para comprobar el desplazamiento horizontal: " + "abcdefghij" * 12 + "\n    }\n}\n", 60),
+    ("chat", "Arreglar la reconexión del websocket al volver de segundo plano", "/home/jorlo/omp-server/NOTAS.md", "md",
+     "# Reconexión\n\n## Qué pasa\n\nAl volver de segundo plano el socket queda *medio abierto*.\n\n- Escuchar `scenePhase`\n- Forzar la reconexión\n\n| Evento | Ahora |\n| --- | --- |\n| Vuelve a primer plano | reconecta |\n\n> El servidor conserva la conversación.\n", 5400),
+    ("external", "Migrar el histórico de sensores a SQLite con WAL", "/home/jorlo/casa-ha/migrar_sensores.py", "py",
+     "import sqlite3\n\n\ndef migrar(origen, destino):\n    con = sqlite3.connect(destino)\n    con.execute('PRAGMA journal_mode=WAL')\n    for fila in origen:\n        con.execute('INSERT INTO sensores VALUES (?, ?, ?)', fila)\n    con.commit()\n", 3 * 86400),
+    ("older", "Por qué tarda tanto el build de Docker", "/home/jorlo/dockhand/Dockerfile", "dockerfile",
+     "FROM node:22-slim\nWORKDIR /app\nCOPY package*.json ./\nRUN npm ci\nCOPY . .\nCMD [\"node\", \"server.js\"]\n", 20 * 86400),
+]
 
 
 def secret(instance):
@@ -167,9 +180,30 @@ class Handler(BaseHTTPRequestHandler):
                 machine["hosts"].remove(host)
                 self.respond_empty()
 
+    def artifacts_get(self, url):
+        if url.path.endswith("/api/artifacts"):
+            now = time.time()
+            self.respond({"artifacts": [
+                {"sessionId": sid, "sessionTitle": title, "path": path, "name": path.rsplit("/", 1)[-1], "lang": lang,
+                 "size": len(content.encode()), "updated": now - age} for sid, title, path, lang, content, age in ARTIFACTS]})
+            return
+        query = parse_qs(url.query)
+        found = next((a for a in ARTIFACTS if [a[0]] == query.get("session") and [a[2]] == query.get("path")), None)
+        if found is None:
+            self.respond({"error": "Artefacto no encontrado"}, 404)
+        else:
+            self.respond({"path": found[2], "lang": found[3], "content": found[4]})
+
     def do_GET(self):
         global last_response
         parts = api_parts(self.path)
+        url = urlsplit(self.path)
+        if url.path.endswith("/api/artifacts") or url.path.endswith("/api/artifacts/content"):
+            if url.path.startswith("/offline/"):
+                self.respond({"error": "No se pudo contactar con el servidor"}, 503)
+            else:
+                self.artifacts_get(url)
+            return
         if parts == ["live"]:
             self.respond({"machines": [{"name": n, **m} for n, m in LIVE.items()]})
             return
@@ -240,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "get_messages":
             data = {"messages": messages(), "total": 150}
         elif kind == "get_state":
-            data = {"sessionId": self.path.split("/api/sessions/")[1].split("/")[0], "model": {"id": "gpt-6-luna", "name": "GPT-6 Luna", "provider": "openai-codex"}, "thinkingLevel": "high", "isStreaming": True, "queuedMessages": {"steering": ["Y añade también un test que cubra volver desde segundo plano."], "followUp": []}}
+            data = {"sessionId": self.path.split("/api/sessions/")[1].split("/")[0], "model": {"id": "gpt-6-luna", "name": "GPT-6 Luna", "provider": "openai-codex"}, "thinkingLevel": "high", "isStreaming": True, "contextUsage": {"tokens": 40000, "contextWindow": 200000, "percent": 20}, "queuedMessages": {"steering": ["Y añade también un test que cubra volver desde segundo plano."], "followUp": []}}
         elif kind == "get_available_models":
             data = {"models": [
                 {"id": "gpt-6-luna", "name": "GPT-6 Luna", "provider": "openai-codex"},
