@@ -152,9 +152,9 @@ struct Composer<Extra: View>: View {
     }
 
     /// Estilo de la pestaña Code: micro en círculo y botón de enviar fijo.
-    func codeStyle() -> Self {
+    func codeStyle(_ on: Bool = true) -> Self {
         var copy = self
-        copy.code = true
+        copy.code = on
         return copy
     }
 
