@@ -222,7 +222,8 @@ final class DesignSmokeTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
         XCTAssertTrue(text("Respuesta guardada en el PC").waitForExistence(timeout: 10))
-        let composer = element("chat-input")
+        // Las otras pestañas y la raíz de Code también tienen compositor; se elige el de la sesión.
+        let composer = app.textFields.matching(NSPredicate(format: "identifier == 'chat-input' AND placeholderValue == 'Responde a Claude'")).firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
