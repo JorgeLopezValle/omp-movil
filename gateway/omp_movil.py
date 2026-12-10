@@ -304,9 +304,24 @@ def list_sessions(limit=400):
 
 # ---- varias máquinas: sesiones omp vivas (collab) --------------------------------------------
 LOCK = threading.Lock()
-OWNED = {}      # (máquina, instanceId) -> sesión tmux abierta por la pasarela
+OWNED_FILE = os.path.expanduser(os.environ.get("OMP_MOVIL_OWNED", "~/.config/omp-movil/owned.json"))
+try:  # (máquina, instanceId) -> sesión tmux abierta por la pasarela; sobrevive a reinicios
+    with open(OWNED_FILE) as f:
+        OWNED = {tuple(k.split("/", 1)): v for k, v in json.load(f).items()}
+except (OSError, ValueError):
+    OWNED = {}
 WATCH = {}      # (máquina, instanceId) -> {"t": marcado, "busy": bool|None, "need": bool|None}
 PRESENCE = {}   # clave -> time.monotonic() del último latido de la app
+
+
+def save_owned():
+    """Llamar con LOCK tomado."""
+    tmp = OWNED_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({f"{m}/{i}": n for (m, i), n in OWNED.items()}, f)
+    os.replace(tmp, OWNED_FILE)
+
+
 _live = {}      # máquina -> (monotonic, resultado)
 ID_RE = re.compile(r"^[\w-]+$")
 CWD_RE = re.compile(r"^/[\w./@+ -]*$")
@@ -339,8 +354,11 @@ def fetch(machine, fresh=False):
         hosts = json.loads(r.stdout)["hosts"]
         with LOCK:
             ids = {h["instanceId"] for h in hosts}
-            for k in [k for k in OWNED if k[0] == machine and k[1] not in ids]:
+            gone = [k for k in OWNED if k[0] == machine and k[1] not in ids]
+            for k in gone:
                 del OWNED[k]
+            if gone:
+                save_owned()
             hosts = [{**h, "machine": machine, "closable": (machine, h["instanceId"]) in OWNED} for h in hosts]
         out = {"name": machine, "online": True, "error": None, "hosts": hosts}
     except (RuntimeError, OSError, ValueError, KeyError) as e:
@@ -480,6 +498,8 @@ def spawn_live(machine, body):
     name = "omp-movil-" + secrets.token_hex(4)
     args = (["--model", model] if model else []) + (["--thinking", thinking] if thinking else [])
     cmd = ["tmux", "new-session", "-d", "-s", name, "-c", cwd, *omp_argv(machine, *args)]
+    if MACHINES[machine] == "local":  # fuera del cgroup del servicio: reiniciarlo no mata las sesiones
+        cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", *cmd]
     r = run(machine, ["sh", "-c", f"test -d {shlex.quote(cwd)} || exit 3; exec {shlex.join(cmd)}"], 15)
     if r.returncode == 3:
         return 400, {"error": f"no existe la carpeta {cwd}"}
@@ -492,6 +512,7 @@ def spawn_live(machine, body):
             if h["instanceId"] not in before and os.path.normpath(h["cwd"]) == os.path.normpath(cwd):
                 with LOCK:
                     OWNED[(machine, h["instanceId"])] = name
+                    save_owned()
                 watch(machine, h["instanceId"])
                 return 200, {"host": {**h, "closable": True}}
     run(machine, ["tmux", "kill-session", "-t", name], 10)
@@ -501,6 +522,8 @@ def spawn_live(machine, body):
 def close_live(machine, iid):
     with LOCK:
         name = OWNED.pop((machine, iid), None)
+        if name:
+            save_owned()
         WATCH.pop((machine, iid), None)
         _live.pop(machine, None)
     if not name:

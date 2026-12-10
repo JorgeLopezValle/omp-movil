@@ -227,13 +227,10 @@ final class DesignSmokeTests: XCTestCase {
         let machine = element("live.newsheet.machine.P1")
         XCTAssertTrue(machine.waitForExistence(timeout: 10))
         machine.tap()
-        let dir = element("live.newsheet.dir")
-        XCTAssertTrue(dir.waitForExistence(timeout: 10))
-        dir.tap()
-        if let current = dir.value as? String, !current.isEmpty, current != dir.placeholderValue {
-            dir.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
-        }
-        dir.typeText("/home/jorlo/proyectos")
+        let suggestion = app.buttons["/home/jorlo/proyectos"].firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 10))
+        suggestion.tap()
+        XCTAssertEqual(element("live.newsheet.dir").value as? String, "/home/jorlo/proyectos")
         shot("16-code-nueva")
         element("live.newsheet.start").tap()
         XCTAssertTrue(element("chat-input").waitForExistence(timeout: 15))
