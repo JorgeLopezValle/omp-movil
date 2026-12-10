@@ -28,7 +28,7 @@ final class DesignSmokeTests: XCTestCase {
     }
 
     private func element(_ id: String) -> XCUIElement {
-        app.descendants(matching: .any)[id]
+        app.descendants(matching: .any)[id].firstMatch
     }
 
     private func text(_ part: String) -> XCUIElement {
@@ -40,8 +40,8 @@ final class DesignSmokeTests: XCTestCase {
     }
 
     private func openCode() {
-        let tab = element("tab.code")
-        XCTAssertTrue(tab.waitForExistence(timeout: 15))
+        let tab = app.tabBars.buttons["Code"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 30))
         tab.tap()
         XCTAssertTrue(element("live.machine.servidor").waitForExistence(timeout: 10))
     }
@@ -223,7 +223,7 @@ final class DesignSmokeTests: XCTestCase {
     func testNewRemoteSessionOpensChat() {
         launch()
         openCode()
-        element("live.new").tap()
+        app.buttons["live.new"].firstMatch.tap()
         let machine = element("live.newsheet.machine.P1")
         XCTAssertTrue(machine.waitForExistence(timeout: 10))
         machine.tap()

@@ -378,6 +378,7 @@ def notify(title, message, url, tag):
                                      headers={"Authorization": f"Bearer {HA_TOKEN}", "Content-Type": "application/json"})
         try:
             urllib.request.urlopen(req, timeout=10).close()
+            print("aviso:", title, "·", message, flush=True)
         except Exception as e:
             print("aviso HA fallido:", e, file=sys.stderr)
 
