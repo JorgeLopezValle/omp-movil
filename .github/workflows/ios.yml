@@ -32,6 +32,8 @@ jobs:
           sys.exit("No hay ningún iPhone simulado disponible")
           ')
           echo "Simulador: $DEVICE"
+          # Arrancado en frío, el primer lanzamiento de la app agotaba el tiempo de XCUITest.
+          xcrun simctl bootstatus "$DEVICE" -b
           xcodebuild -project OmpMovil.xcodeproj -scheme OmpMovil -configuration Debug \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath smoke-build \
             -resultBundlePath Smoke.xcresult -parallel-testing-enabled NO test
