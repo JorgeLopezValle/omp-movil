@@ -55,27 +55,29 @@ struct MainView: View {
         let open = store.drawerOpen
         let drawerWidth = width * 0.85
         ZStack(alignment: .leading) {
-            ChatsDrawer()
-                .frame(width: drawerWidth)
-                .opacity(open ? 1 : 0)
-                .allowsHitTesting(open)
-                .accessibilityHidden(!open)
+            // Solo existe abierto: montado y oculto seguía en el árbol de accesibilidad y tapaba la pantalla.
+            if open {
+                ChatsDrawer()
+                    .frame(width: drawerWidth)
+                    .transition(.opacity)
+            }
             content
                 .allowsHitTesting(!open)
                 .accessibilityHidden(open)
                 .ignoresSafeArea(.keyboard, edges: open ? .bottom : [])
                 .overlay {
                     // Atenúa la pantalla asomando; tocarla o arrastrarla a la izquierda cierra el cajón.
-                    Color.black.opacity(open ? 0.35 : 0)
-                        .contentShape(Rectangle())
-                        .onTapGesture { store.drawerOpen = false }
-                        .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
-                            if drag.translation.width < -40 { store.drawerOpen = false }
-                        })
-                        .allowsHitTesting(open)
-                        .accessibilityLabel("Cerrar chats")
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityHidden(!open)
+                    if open {
+                        Color.black.opacity(0.35)
+                            .contentShape(Rectangle())
+                            .onTapGesture { store.drawerOpen = false }
+                            .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                                if drag.translation.width < -40 { store.drawerOpen = false }
+                            })
+                            .accessibilityLabel("Cerrar chats")
+                            .accessibilityAddTraits(.isButton)
+                            .transition(.opacity)
+                    }
                 }
                 .mask { RoundedRectangle(cornerRadius: open ? 48 : 0, style: .continuous).ignoresSafeArea() }
                 .offset(x: open ? drawerWidth : 0)

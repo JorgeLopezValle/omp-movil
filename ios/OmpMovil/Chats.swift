@@ -203,13 +203,6 @@ struct ChatsDrawer: View {
         .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
             if drag.translation.width < -40 { store.drawerOpen = false }
         })
-        .onChange(of: store.drawerOpen) { _, open in
-            if !open {
-                searching = false
-                query = ""
-                expanded = false
-            }
-        }
         .failureAlert("No se ha podido cerrar el chat", message: $failure)
     }
 
