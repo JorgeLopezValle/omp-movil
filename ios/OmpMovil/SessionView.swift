@@ -97,7 +97,8 @@ struct ChatScreen: View {
                         .foregroundStyle(Color.omp.texto3)
                 }
                 .lineLimit(1)
-                .frame(maxWidth: 220, alignment: .leading)
+                // La barra propone un ancho mínimo al elemento y con maxWidth el título quedaba en «A…».
+                .frame(width: 190, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("chat-title")
             }
