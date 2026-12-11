@@ -220,6 +220,8 @@ final class DesignSmokeTests: XCTestCase {
         openCode()
         let row = element("live.host.servidor.aaaaaaaaaaaaaaaa")
         XCTAssertTrue(row.waitForExistence(timeout: 10))
+        // Con la barra de cristal la lista pasa por debajo del compositor: subirla antes de tocar.
+        app.swipeUp()
         row.tap()
         XCTAssertTrue(text("Respuesta guardada en el PC").waitForExistence(timeout: 10))
         // Las otras pestañas y la raíz de Code también tienen compositor; se elige el de la sesión.
