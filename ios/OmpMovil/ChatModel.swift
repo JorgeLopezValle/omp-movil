@@ -72,10 +72,37 @@ final class ChatModel {
         self.host = host
     }
 
+    /// Mensajes tal como se pintan: las respuestas seguidas del asistente van en una sola burbuja.
+    var display: [Msg] {
+        var result: [Msg] = []
+        for message in messages {
+            if message.role == "assistant", let last = result.last,
+               last.role == "assistant", last.error == nil {
+                result[result.count - 1].blocks.append(contentsOf: message.blocks)
+                result[result.count - 1].error = message.error
+            } else {
+                result.append(message)
+            }
+        }
+        return result
+    }
+
+    /// Pinta al instante lo guardado en el fichero mientras llega el snapshot o arranca el agente.
+    /// Los ids (rol-timestamp) coinciden con los de después, así que al sustituirlos no hay salto.
+    func preview() async {
+        guard messages.isEmpty, let list = try? await api.entries(sessionId), messages.isEmpty else { return }
+        var msgs: [Msg] = []
+        var tl: [String: ToolState] = [:]
+        for e in list { ingestEntry(e, into: &msgs, tools: &tl) }
+        messages = msgs
+        tools = tl
+    }
+
     // MARK: conexión
 
     func start() {
         guard stream == nil else { return }
+        if messages.isEmpty { Task { await preview() } }
         presence = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -304,6 +331,7 @@ final class ChatModel {
                               name: m["name"]?.stringValue ?? m["id"]?.stringValue ?? "")
         }
         if let t = s["thinkingLevel"]?.stringValue { thinking = t }
+        if let p = s["contextUsage"]?["percent"]?.doubleValue { contextPercent = p }
     }
 
     /// Rehace la conversación entera con las entries del snapshot.

@@ -15,30 +15,25 @@ struct ChatScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
 
-    init(api: API, sessionId: String, title: String, draft: Draft?) {
+    /// `seed`: la vista previa que ya pintó OpenSessionView, para no quedarse en blanco al cambiar de vista.
+    init(api: API, sessionId: String, title: String, draft: Draft?, seed: ChatModel? = nil) {
         self.title = title
         initialDraft = draft
-        _model = State(initialValue: ChatModel(api: api, sessionId: sessionId))
+        _model = State(initialValue: Self.seeded(ChatModel(api: api, sessionId: sessionId), from: seed))
     }
 
-    init(api: API, host: LiveHost, draft: Draft?) {
+    init(api: API, host: LiveHost, draft: Draft?, seed: ChatModel? = nil) {
         title = host.displayTitle
         initialDraft = draft
-        _model = State(initialValue: ChatModel(api: api, host: host))
+        _model = State(initialValue: Self.seeded(ChatModel(api: api, host: host), from: seed))
     }
 
-    private var displayMessages: [Msg] {
-        var result: [Msg] = []
-        for message in model.messages {
-            if message.role == "assistant", let last = result.last,
-               last.role == "assistant", last.error == nil {
-                result[result.count - 1].blocks.append(contentsOf: message.blocks)
-                result[result.count - 1].error = message.error
-            } else {
-                result.append(message)
-            }
+    private static func seeded(_ m: ChatModel, from seed: ChatModel?) -> ChatModel {
+        if let seed {
+            m.messages = seed.messages
+            m.tools = seed.tools
         }
-        return result
+        return m
     }
 
     private var subtitle: String {
@@ -47,7 +42,7 @@ struct ChatScreen: View {
     }
 
     var body: some View {
-        let items = displayMessages
+        let items = model.display
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 22) {
@@ -80,6 +75,9 @@ struct ChatScreen: View {
                 .padding(.vertical, 14)
             }
             .defaultScrollAnchor(.bottom)
+            // La LazyVStack estima alturas y al medir el Markdown el contenido encoge: sin esto el
+            // desplazamiento se quedaba pasado del final y abría con un hueco vacío bajo el último mensaje.
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: model.messages.count) { proxy.scrollTo("fondo", anchor: .bottom) }
             .onChange(of: model.messages.last?.blocks.last?.text.count) { proxy.scrollTo("fondo", anchor: .bottom) }

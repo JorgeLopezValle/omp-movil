@@ -221,6 +221,32 @@ def session_path(sid):
     return hits[0] if hits else None
 
 
+def tail_entries(path, limit=200, chunk=4 << 20):
+    """Últimos mensajes de la rama activa leyendo solo el final del fichero: la app los pinta
+    al instante mientras llega el snapshot de Collab o arranca el agente RPC."""
+    with open(path, "rb") as fh:
+        size = fh.seek(0, 2)
+        fh.seek(max(0, size - chunk))
+        lines = fh.read().split(b"\n")
+    if size > chunk:
+        lines = lines[1:]  # la primera puede venir cortada
+    by_id, last = {}, None
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("id"):
+            by_id[e["id"]] = e
+            last = e
+    out = []
+    while last and len(out) < limit:  # se sube por parentId: solo la rama en uso, sin las abandonadas
+        if last.get("type") in ("message", "custom_message"):
+            out.append(last)
+        last = by_id.get(last.get("parentId"))
+    return out[::-1]
+
+
 def header(path):
     with open(path, "rb") as fh:
         for _ in range(3):
@@ -835,6 +861,11 @@ class Handler(BaseHTTPRequestHandler):
                 if a:
                     self._events(a)
                 return
+            if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "entries":
+                path = session_path(parts[2])
+                if not path:
+                    return self._json(404, {"error": "sesión desconocida"})
+                return self._json(200, {"entries": tail_entries(path)})
             if parts == ["api", "artifacts"]:
                 return self._json(200, {"artifacts": list_artifacts()})
             if parts == ["api", "artifacts", "content"]:

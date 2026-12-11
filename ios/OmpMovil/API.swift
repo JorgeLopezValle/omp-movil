@@ -153,6 +153,11 @@ struct API {
         return r["data"] ?? .null
     }
 
+    /// Últimos mensajes guardados en el fichero de la sesión, sin arrancar nada: vista previa al abrir.
+    func entries(_ id: String) async throws -> [JSON] {
+        JSON.parse(try await send("api/sessions/\(id)/entries", timeout: 15))?["entries"]?.arrayValue ?? []
+    }
+
     /// Flujo SSE de frames RPC. Termina cuando se corta la conexión.
     func events(_ id: String) -> AsyncThrowingStream<JSON, Error> {
         let req = request("api/sessions/\(id)/events", timeout: 120)  // la pasarela manda ping cada 15 s

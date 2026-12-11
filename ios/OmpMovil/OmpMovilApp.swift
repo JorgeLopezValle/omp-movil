@@ -181,36 +181,69 @@ struct OpenSessionView: View {
     let draft: Draft?
     @State private var target: Target?
     @State private var failure: String?
+    @State private var preview: ChatModel?
 
     private enum Target { case live(LiveHost), rpc }
 
     var body: some View {
         switch target {
         case .live(let host):
-            ChatScreen(api: store.api, host: host, draft: draft)
+            ChatScreen(api: store.api, host: host, draft: draft, seed: preview)
         case .rpc:
-            ChatScreen(api: store.api, sessionId: id, title: title, draft: draft)
+            ChatScreen(api: store.api, sessionId: id, title: title, draft: draft, seed: preview)
         case nil:
-            VStack(spacing: 16) {
-                if let failure {
-                    Text(failure).font(.claude(.body)).foregroundStyle(Color.omp.texto)
-                    Button("Reintentar") { Task { await open() } }
-                        .font(.claude(.body).weight(.semibold))
-                    Button("Abrir aquí sin Herdr") { target = .rpc }
-                        .font(.claude(.body))
-                        .accessibilityIdentifier("open.rpc")
+            Group {
+                if let preview, !preview.messages.isEmpty {
+                    // Lo guardado se ve ya; abrir en Herdr puede tardar varios segundos.
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 22) {
+                            ForEach(preview.display) { MessageView(msg: $0, tools: preview.tools) }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                    }
+                    .defaultScrollAnchor(.bottom)
+                    .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                    .safeAreaBar(edge: .bottom, spacing: 0) {
+                        status
+                            .padding(16)
+                            .frame(maxWidth: .infinity)
+                            .glassEffect(.regular, in: .rect(cornerRadius: 24))
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 4)
+                    }
                 } else {
-                    ProgressView(store.herdr == nil ? "Abriendo…" : "Abriendo en Herdr…")
+                    status
+                        .padding(24)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .multilineTextAlignment(.center)
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.omp.fondo)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .task { await open() }
+            .task {
+                let p = ChatModel(api: store.api, sessionId: id)
+                await p.preview()
+                preview = p
+            }
         }
+    }
+
+    private var status: some View {
+        VStack(spacing: 16) {
+            if let failure {
+                Text(failure).font(.claude(.body)).foregroundStyle(Color.omp.texto)
+                Button("Reintentar") { Task { await open() } }
+                    .font(.claude(.body).weight(.semibold))
+                Button("Abrir aquí sin Herdr") { target = .rpc }
+                    .font(.claude(.body))
+                    .accessibilityIdentifier("open.rpc")
+            } else {
+                ProgressView(store.herdr == nil ? "Abriendo…" : "Abriendo en Herdr…")
+            }
+        }
+        .multilineTextAlignment(.center)
     }
 
     private func open() async {

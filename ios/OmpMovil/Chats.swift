@@ -74,6 +74,14 @@ struct HomeView: View {
             center(showRecents: false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Inicio no tiene lista que arrastrar y Return mete un salto de línea: sin esto el teclado no
+        // se podía cerrar. Un toque en el hueco o deslizar hacia abajo lo ocultan; los recientes siguen
+        // respondiendo porque sus botones tienen prioridad sobre el toque del fondo.
+        .contentShape(Rectangle())
+        .onTapGesture { hideKeyboard() }
+        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded {
+            if $0.translation.height > 40 { hideKeyboard() }
+        })
         .ompScreen()
         .safeAreaBar(edge: .bottom, spacing: 0) {
             Composer(text: $text, images: $images, placeholder: "Pregunta a Claude", onSend: { Task { await send() } })
@@ -134,6 +142,10 @@ struct HomeView: View {
             }
             Spacer(minLength: 0)
         }
+    }
+
+    private func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     @MainActor private func send() async {
