@@ -660,8 +660,9 @@ def link_live(machine, iid, body):
     return 200, {"url": j["url"], "generation": j["generation"]}
 
 
-def launch(machine, cwd, args, match):
-    """Abre omp en un terminal nuevo de Herdr, con espacio propio, y espera a que publique su host Collab."""
+def launch(machine, cwd, args):
+    """Abre omp en un terminal nuevo de Herdr, con espacio propio, y espera a que publique su host Collab.
+    Se empareja por pid: omp cambia de carpeta solo (en ~ arranca en una temporal), así que el cwd no sirve."""
     first = fetch(machine, True)
     if not first["online"]:
         return 502, {"error": first["error"]}
@@ -675,13 +676,14 @@ def launch(machine, cwd, args, match):
         return 400, {"error": f"no existe la carpeta {cwd}"}
     try:
         addr = json.loads(r.stdout)["address"]
+        pid = json.loads(run(machine, hc_argv(machine, "get", addr), 10).stdout)["pid"]
     except (ValueError, KeyError, TypeError):
         return 502, {"error": (r.stderr or r.stdout).strip()[-200:] or "Herdr no abrió el terminal"}
     end = time.monotonic() + 30
     while time.monotonic() < end:
         time.sleep(1)
         for h in fetch(machine, True)["hosts"]:
-            if h["instanceId"] not in before and match(h):
+            if h["instanceId"] not in before and h.get("pid") == pid:
                 with LOCK:
                     OWNED[(machine, h["instanceId"])] = "hc:" + addr
                     save_owned()
@@ -707,7 +709,7 @@ def spawn_live(machine, body):
         if v is not None and not (isinstance(v, str) and ARG_RE.match(v)):
             return 400, {"error": "modelo o razonamiento no válidos"}
     args = (["--model", model] if model else []) + (["--thinking", thinking] if thinking else [])
-    return launch(machine, cwd, args, lambda h: os.path.normpath(h["cwd"]) == os.path.normpath(cwd))
+    return launch(machine, cwd, args)
 
 
 def open_session(sid):
@@ -733,7 +735,7 @@ def open_session(sid):
     cwd = header(path).get("cwd") or ""
     if not os.path.isdir(cwd):
         cwd = os.path.expanduser("~")
-    return launch(HERDR, cwd, ["--resume", path], lambda h: h["sessionId"] == sid)
+    return launch(HERDR, cwd, ["--resume", path])
 
 
 def command_live(machine, iid, body):
