@@ -16,11 +16,17 @@ private func icon(for lang: String?) -> CI {
 
 // MARK: - Lista
 
-/// Raíz de la pestaña Artefactos: ficheros que omp ha escrito, agrupados por fecha.
+/// Raíz de la pestaña Artefactos: tarjetas con vista previa de los ficheros que omp ha escrito.
 struct ArtifactsView: View {
     @Environment(AppStore.self) private var store
     @State private var query = ""
+    @State private var searching = false
     @State private var loading = false
+    @State private var text = ""
+    @State private var images: [Data] = []
+    @State private var sending = false
+    @State private var failure: String?
+    @FocusState private var searchFocused: Bool
 
     private var filtered: [Artifact] {
         store.artifacts.filter {
@@ -28,24 +34,17 @@ struct ArtifactsView: View {
         }.sorted { $0.updated > $1.updated }
     }
 
-    private var groups: [(title: String, items: [Artifact])] {
-        let calendar = Calendar.current
-        let weekStart = calendar.dateInterval(of: .weekOfYear, for: Date())?.start ?? calendar.startOfDay(for: Date())
-        var today: [Artifact] = []
-        var week: [Artifact] = []
-        var older: [Artifact] = []
-        for a in filtered {
-            if calendar.isDateInToday(a.date) { today.append(a) }
-            else if a.date >= weekStart { week.append(a) }
-            else { older.append(a) }
-        }
-        return [("Hoy", today), ("Esta semana", week), ("Anteriores", older)].filter { !$0.1.isEmpty }
-    }
-
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                if !store.artifacts.isEmpty { searchField }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Artefactos")
+                    .font(.claude(size: 28, weight: .bold))
+                    .foregroundStyle(Color.omp.texto)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
+                    .accessibilityAddTraits(.isHeader)
+                if searching { searchField }
                 if store.artifacts.isEmpty, let error = store.artifactsError {
                     errorView(error)
                 } else if !store.artifactsLoaded {
@@ -56,34 +55,78 @@ struct ArtifactsView: View {
                 } else if filtered.isEmpty {
                     emptyView
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(groups, id: \.title) { group in
-                            Text(group.title)
-                                .font(.claude(size: 15, weight: .medium))
-                                .foregroundStyle(Color.omp.texto2)
-                                .padding(.horizontal, 4)
-                                .padding(.top, 16)
-                                .padding(.bottom, 2)
-                                .accessibilityAddTraits(.isHeader)
-                            ForEach(group.items) { a in
-                                Button { store.open(.artifact(a)) } label: { ArtifactRow(artifact: a) }
-                                    .buttonStyle(.plain)
-                                    .accessibilityIdentifier("artifact.\(a.id)")
-                            }
+                    LazyVStack(spacing: 14) {
+                        ForEach(filtered) { a in
+                            Button { store.open(.artifact(a)) } label: { ArtifactCard(artifact: a) }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("artifact.\(a.id)")
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
                 }
             }
-            .padding(.horizontal, 16)
             .padding(.bottom, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refreshArtifacts() }
-        .navigationTitle("Artefactos")
-        .navigationBarTitleDisplayMode(.large)
         .ompScreen()
+        .toolbar(.hidden, for: .navigationBar)
+        .safeAreaBar(edge: .top, spacing: 0) { topBar }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            Composer(text: $text, images: $images, placeholder: "Crea algo", onSend: { Task { await send() } })
+        }
+        .alert("No se ha podido crear el chat", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("Vale", role: .cancel) {}
+        } message: {
+            Text(failure ?? "")
+        }
+        .sensoryFeedback(.error, trigger: failure)
         .task { if !store.artifactsLoaded { await store.refreshArtifacts() } }
+    }
+
+    // MARK: barra superior
+
+    private var topBar: some View {
+        GlassEffectContainer(spacing: 16) {
+            HStack {
+                GlassIconButton(icon: .menu, label: "Chats", id: "artifacts.menu") { store.openDrawer() }
+                Spacer()
+                HStack(spacing: 0) {
+                    Button {
+                        withAnimation(.snappy) {
+                            searching.toggle()
+                            if searching { searchFocused = true } else { query = ""; searchFocused = false }
+                        }
+                    } label: {
+                        CIcon(.search, size: 20)
+                            .foregroundStyle(Color.omp.texto)
+                            .frame(width: 52, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Buscar")
+                    .accessibilityAddTraits(searching ? .isSelected : [])
+                    .accessibilityIdentifier("artifacts.searchToggle")
+                    Menu {
+                        Button("Actualizar") { Task { await store.refreshArtifacts() } }
+                        Button("Ajustes") { store.sheet = .settings }
+                    } label: {
+                        CIcon(.ellipsis, size: 20)
+                            .foregroundStyle(Color.omp.texto)
+                            .frame(width: 52, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Más")
+                    .accessibilityIdentifier("artifacts.more")
+                }
+                .glassEffect(.ompButton, in: .capsule)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 4)
     }
 
     private var searchField: some View {
@@ -93,6 +136,7 @@ struct ArtifactsView: View {
                 .font(.claude(.body))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused($searchFocused)
                 .accessibilityLabel("Buscar artefactos")
                 .accessibilityIdentifier("artifacts.search")
             if !query.isEmpty {
@@ -108,6 +152,9 @@ struct ArtifactsView: View {
         .padding(.trailing, query.isEmpty ? 14 : 0)
         .frame(minHeight: 48)
         .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     private var emptyView: some View {
@@ -161,45 +208,102 @@ struct ArtifactsView: View {
         .padding(.vertical, 60)
         .frame(maxWidth: .infinity)
     }
+
+    @MainActor private func send() async {
+        let draft = Draft(text: text, images: images)
+        guard !draft.isEmpty, !sending else { return }
+        sending = true
+        defer { sending = false }
+        do {
+            try await store.startChat(draft: draft)
+            text = ""
+            images = []
+        } catch {
+            failure = error.localizedDescription
+        }
+    }
 }
 
-private struct ArtifactRow: View {
+/// Extractos de contenido para las vistas previas: una petición por tarjeta, en memoria y acotada.
+@MainActor private enum ArtifactPreviewCache {
+    private static var excerpts: [String: String] = [:]
+    private static let maxFileSize = 512_000
+    private static let maxChars = 600
+    private static let maxEntries = 200
+
+    static func excerpt(for a: Artifact, api: API) async -> String? {
+        let key = "\(a.id)|\(a.updated)"
+        if let hit = excerpts[key] { return hit }
+        guard a.size <= maxFileSize, let content = try? await api.artifact(a) else { return nil }
+        let text = String(content.content.prefix(maxChars))
+        if excerpts.count >= maxEntries { excerpts.removeAll() }
+        excerpts[key] = text
+        return text
+    }
+}
+
+private struct ArtifactCard: View {
     let artifact: Artifact
+    @Environment(AppStore.self) private var store
+    @State private var excerpt: String?
 
     private var session: String { cleanTitle(artifact.sessionTitle ?? "") }
-    private var date: String { artifact.date.formatted(.relative(presentation: .named)) }
+    private var date: String {
+        artifact.date.formatted(Calendar.current.isDateInToday(artifact.date)
+            ? .dateTime.hour().minute() : .dateTime.day().month(.abbreviated))
+    }
+    private var kind: String {
+        if isMarkdown(artifact.lang) { return "Markdown" }
+        guard let lang = artifact.lang, !lang.isEmpty else { return "Archivo" }
+        return lang.uppercased()
+    }
 
     var body: some View {
-        HStack(spacing: 14) {
-            CIcon(icon(for: artifact.lang), size: 22)
-                .foregroundStyle(Color.omp.texto2)
-                .frame(width: 40, height: 40)
-                .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 12) {
+            preview
             VStack(alignment: .leading, spacing: 3) {
                 Text(artifact.name)
-                    .font(.claude(.callout).weight(.semibold))
+                    .font(.claude(size: 18, weight: .semibold))
                     .foregroundStyle(Color.omp.texto)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(session.isEmpty ? date : "\(session) · \(date)")
-                    .font(.claude(.footnote))
+                Text("\(kind) · \(date)")
+                    .font(.claude(size: 15))
                     .foregroundStyle(Color.omp.texto2)
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            CIcon(.chevronRight, size: 14)
-                .foregroundStyle(Color.omp.texto3)
-                .accessibilityHidden(true)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 6)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(minHeight: 64)
-        .claudeCard(radius: 16)
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.omp.separador, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(artifact.name), \(session.isEmpty ? "" : session + ", ")\(date)")
         .accessibilityHint("Abrir artefacto")
+    }
+
+    private var preview: some View {
+        ZStack(alignment: .topLeading) {
+            Color.omp.fondo
+            if let excerpt {
+                Text(excerpt)
+                    .font(.claudeMono(size: 9))
+                    .foregroundStyle(Color.omp.texto2)
+                    .lineLimit(14)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            } else {
+                CIcon(icon(for: artifact.lang), size: 30)
+                    .foregroundStyle(Color.omp.texto3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(height: 180)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .task(id: artifact.id) { excerpt = await ArtifactPreviewCache.excerpt(for: artifact, api: store.api) }
     }
 }
 

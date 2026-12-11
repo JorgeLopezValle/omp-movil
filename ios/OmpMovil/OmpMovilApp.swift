@@ -40,8 +40,10 @@ struct RootView: View {
 }
 
 /// Las cuatro pestañas siguen vivas a la vez para no perder la navegación ni el texto escrito al cambiar.
+/// El cajón de chats va detrás: al abrirlo, todo lo demás se desplaza a la derecha y queda asomando.
 struct MainView: View {
     @State private var store: AppStore
+    @State private var width: CGFloat = 0
     @Environment(\.scenePhase) private var phase
 
     init(api: API) {
@@ -50,25 +52,36 @@ struct MainView: View {
 
     var body: some View {
         @Bindable var store = store
-        // La barra va debajo, no superpuesta: un safeAreaBar externo no llega dentro de los
-        // NavigationStack y el compositor de cada pestaña acabaría tapado por ella.
-        VStack(spacing: 0) {
-            ZStack {
-                ForEach(AppTab.allCases, id: \.self) { tab in
-                    let shown = store.tab == tab
-                    TabStack(tab: tab)
-                        .opacity(shown ? 1 : 0)
-                        .allowsHitTesting(shown)
-                        .accessibilityHidden(!shown)
+        let open = store.drawerOpen
+        let drawerWidth = width * 0.85
+        ZStack(alignment: .leading) {
+            ChatsDrawer()
+                .frame(width: drawerWidth)
+                .opacity(open ? 1 : 0)
+                .allowsHitTesting(open)
+                .accessibilityHidden(!open)
+            content
+                .allowsHitTesting(!open)
+                .accessibilityHidden(open)
+                .ignoresSafeArea(.keyboard, edges: open ? .bottom : [])
+                .overlay {
+                    // Atenúa la pantalla asomando; tocarla o arrastrarla a la izquierda cierra el cajón.
+                    Color.black.opacity(open ? 0.35 : 0)
+                        .contentShape(Rectangle())
+                        .onTapGesture { store.drawerOpen = false }
+                        .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                            if drag.translation.width < -40 { store.drawerOpen = false }
+                        })
+                        .allowsHitTesting(open)
+                        .accessibilityLabel("Cerrar chats")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHidden(!open)
                 }
-            }
-            ClaudeTabBar()
+                .mask { RoundedRectangle(cornerRadius: open ? 48 : 0, style: .continuous).ignoresSafeArea() }
+                .offset(x: open ? drawerWidth : 0)
         }
-        .overlay {
-            if let peek = store.peek {
-                TabPeek(tab: peek)
-            }
-        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .animation(.smooth(duration: 0.35), value: open)
         .sheet(item: $store.sheet) { sheet in
             Group {
                 switch sheet {
@@ -89,6 +102,28 @@ struct MainView: View {
             await store.poll()
         }
         .onOpenURL { store.handle($0) }
+    }
+
+    // La barra va debajo, no superpuesta: un safeAreaBar externo no llega dentro de los
+    // NavigationStack y el compositor de cada pestaña acabaría tapado por ella.
+    private var content: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                ForEach(AppTab.allCases, id: \.self) { tab in
+                    let shown = store.tab == tab
+                    TabStack(tab: tab)
+                        .opacity(shown ? 1 : 0)
+                        .allowsHitTesting(shown)
+                        .accessibilityHidden(!shown)
+                }
+            }
+            ClaudeTabBar()
+        }
+        .overlay {
+            if let peek = store.peek {
+                TabPeek(tab: peek)
+            }
+        }
     }
 }
 
@@ -124,8 +159,6 @@ struct RouteView: View {
             OpenSessionView(id: id, title: title, draft: draft)
         case .live(let host, let draft):
             ChatScreen(api: store.api, host: host, draft: draft)
-        case .chats:
-            SessionListView()
         case .project(let cwd):
             ProjectView(cwd: cwd)
         case .artifact(let artifact):

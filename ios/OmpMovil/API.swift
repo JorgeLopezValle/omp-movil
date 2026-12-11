@@ -48,6 +48,8 @@ struct LiveHost: Decodable, Identifiable, Hashable {
     let closable: Bool?
     /// La pasarela puede mandarle `/switch` y `/compact` (terminal que abrió el móvil en Herdr).
     let commands: Bool?
+    /// Última respuesta del asistente (≤140 caracteres, texto plano); solo las sesiones de la máquina de la pasarela la traen.
+    let last: String?
 
     var id: String { "\(machine)/\(instanceId)" }
     var folder: String { (cwd as NSString).lastPathComponent }

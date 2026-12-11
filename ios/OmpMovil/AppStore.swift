@@ -32,7 +32,6 @@ struct Draft: Hashable {
 enum Route: Hashable {
     case session(id: String, title: String, draft: Draft?)
     case live(LiveHost, draft: Draft?)
-    case chats
     case project(String)
     case artifact(Artifact)
 }
@@ -73,6 +72,8 @@ final class AppStore {
     var sheet: AppSheet?
     /// Pestaña cuyo menú de pulsación larga está abierto.
     var peek: AppTab?
+    /// Cajón lateral de chats abierto: la pantalla principal queda desplazada a la derecha.
+    var drawerOpen = false
 
     var sessions: [SessionInfo] = []
     var sessionsError: String?
@@ -166,10 +167,16 @@ final class AppStore {
 
     func path(_ t: AppTab) -> [Route] { paths[t] ?? [] }
 
+    func openDrawer() {
+        peek = nil
+        drawerOpen = true
+    }
+
     /// Abre `route` en la pestaña indicada (o la actual) encima de lo que hubiera.
     func open(_ route: Route, in t: AppTab? = nil) {
         let target = t ?? tab
         peek = nil
+        drawerOpen = false
         tab = target
         paths[target] = path(target) + [route]
     }
@@ -177,6 +184,7 @@ final class AppStore {
     /// Deja la pestaña en su pantalla principal y la muestra.
     func showRoot(_ t: AppTab) {
         peek = nil
+        drawerOpen = false
         paths[t] = []
         tab = t
     }

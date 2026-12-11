@@ -15,12 +15,11 @@ struct ClaudeTabBar: View {
                 item(tab)
             }
         }
-        .padding(6)
+        .padding(.vertical, 6)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max($0, 1) }
-        // Cápsula flotante de cristal como la barra de iOS 26; el contenido pasa por debajo.
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .padding(.horizontal, 24)
-        .padding(.bottom, 4)
+        // Sin contenedor: solo los iconos flotan y la elegida lleva su propia cápsula, como en la app oficial.
+        .padding(.horizontal, 40)
+        .padding(.bottom, 2)
         .simultaneousGesture(swipe)
         .sensoryFeedback(.selection, trigger: store.tab)
         .opacity(keyboard ? 0 : 1)
@@ -40,9 +39,9 @@ struct ClaudeTabBar: View {
                 if selected {
                     // Al arrastrar, la cápsula crece y se vuelve una lupa de cristal transparente.
                     Capsule()
-                        .fill(Color.omp.texto.opacity(dragging ? 0 : 0.09))
+                        .fill(Color.omp.texto.opacity(dragging ? 0 : 0.12))
                         .glassEffect(dragging ? .clear.interactive() : .identity, in: .capsule)
-                        .frame(width: 68, height: 44)
+                        .frame(width: 62, height: 40)
                         .scaleEffect(dragging ? 1.2 : 1)
                         .matchedGeometryEffect(id: "pill", in: pill)
                 }

@@ -1,3 +1,4 @@
+import AVFoundation
 import MarkdownUI
 import SwiftUI
 
@@ -41,12 +42,8 @@ struct ChatScreen: View {
     }
 
     private var subtitle: String {
-        var parts: [String] = []
-        if let machine = model.host?.machine { parts.append(machine) }
-        if !model.model.name.isEmpty { parts.append(model.model.name) }
-        if !model.thinking.isEmpty { parts.append(model.thinking) }
-        if !model.connected { parts.append("Sin conexión") }
-        return parts.joined(separator: " · ")
+        if !model.connected { return "Sin conexión" }
+        return model.model.name.isEmpty ? "Default" : model.model.name
     }
 
     var body: some View {
@@ -88,10 +85,23 @@ struct ChatScreen: View {
             .onChange(of: model.messages.last?.blocks.last?.text.count) { proxy.scrollTo("fondo", anchor: .bottom) }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar }
-        .navigationTitle(title)
-        .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.claude(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.omp.texto)
+                    Text(subtitle)
+                        .font(.claude(size: 14))
+                        .foregroundStyle(Color.omp.texto3)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: 220, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat-title")
+            }
+            .sharedBackgroundVisibility(.hidden)
             ToolbarItemGroup(placement: .topBarTrailing) {
                 contextMenu
                 menu
@@ -109,7 +119,7 @@ struct ChatScreen: View {
         }
         .task { if !store.artifactsLoaded { await store.refreshArtifacts() } }
         .onAppear { if !closing { model.start() } }
-        .onDisappear { model.stop() }
+        .onDisappear { model.stop(); Speaker.shared.stop() }
         .onChange(of: phase) {
             if phase == .active && !closing { model.stop(); model.start() } // iOS corta el SSE en segundo plano
             if phase == .background { model.stop() }
@@ -137,15 +147,12 @@ struct ChatScreen: View {
 
     private var contextRatio: Double { max(0, min(100, model.contextPercent ?? 0)) / 100 }
 
-    private var contextLabel: String {
-        guard let p = model.contextPercent else { return "–" }
-        return "\(Int(p.rounded()))"
-    }
+    private var contextLabel: String { "\(Int((model.contextPercent ?? 0).rounded()))" }
 
     private var ringColor: Color {
         if contextRatio >= 0.95 { return Color.omp.error }
         if contextRatio >= 0.85 { return Color.omp.aviso }
-        return Color.omp.acento
+        return Color.blue
     }
 
     /// Anillo de contexto: al pulsarlo da el porcentaje y deja compactar.
@@ -166,10 +173,10 @@ struct ChatScreen: View {
                     .stroke(ringColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                 Text(contextLabel)
-                    .font(.claude(size: 10, weight: .medium))
+                    .font(.claude(size: 11, weight: .medium))
                     .foregroundStyle(Color.omp.texto)
             }
-            .frame(width: 26, height: 26)
+            .frame(width: 30, height: 30)
         }
         .menuIndicator(.hidden)
         .accessibilityLabel("Contexto usado")
@@ -337,11 +344,62 @@ struct UIRequest: Identifiable {
     var id: String { json["id"]?.stringValue ?? "" }
 }
 
-/// Copiar y compartir bajo una respuesta terminada.
+/// Lee una respuesta en voz alta (es-ES); volver a pulsar la misma la detiene.
+@MainActor @Observable
+final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
+    static let shared = Speaker()
+    private(set) var speakingId: Int?
+    private let synth = AVSpeechSynthesizer()
+    private var current: AVSpeechUtterance?
+
+    override init() {
+        super.init()
+        synth.delegate = self
+    }
+
+    func toggle(_ text: String, id: Int) {
+        let wasSpeaking = speakingId == id
+        synth.stopSpeaking(at: .immediate)
+        current = nil
+        speakingId = nil
+        guard !wasSpeaking else { return }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "es-ES")
+        current = utterance
+        speakingId = id
+        synth.speak(utterance)
+    }
+
+    func stop() {
+        synth.stopSpeaking(at: .immediate)
+        current = nil
+        speakingId = nil
+    }
+
+    private func finished(_ utterance: AVSpeechUtterance) {
+        guard utterance === current else { return }
+        current = nil
+        speakingId = nil
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.finished(utterance) }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.finished(utterance) }
+    }
+}
+
+/// Copiar y leer en voz alta bajo una respuesta terminada.
 struct MessageActions: View {
     let text: String
     let index: Int
     @State private var copied = 0
+
+    private var speaking: Bool { Speaker.shared.speakingId == index }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -357,15 +415,15 @@ struct MessageActions: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Copiar")
             .accessibilityIdentifier("chat-copy-\(index)")
-            ShareLink(item: text) {
-                CIcon(.share, size: 20)
+            Button { Speaker.shared.toggle(text, id: index) } label: {
+                CIcon(speaking ? .stopFill : .play, size: 20)
                     .foregroundStyle(Color.omp.texto3)
                     .frame(width: 44, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Compartir")
-            .accessibilityIdentifier("chat-share-\(index)")
+            .accessibilityLabel(speaking ? "Detener lectura" : "Leer en voz alta")
+            .accessibilityIdentifier("chat-speak-\(index)")
         }
         .padding(.leading, -10)
         .sensoryFeedback(.success, trigger: copied)

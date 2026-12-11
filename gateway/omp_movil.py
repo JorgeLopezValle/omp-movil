@@ -9,7 +9,7 @@ API (todas con `Authorization: Bearer <token>` salvo /app.ipa):
   POST /api/sessions/<id>/close      termina el proceso omp de esa conversación
   POST /api/sessions/<id>/open       la continúa en un terminal de Herdr -> {"host"} (409 si no se puede)
   GET  /api/models                   modelos de chat de omp
-  GET  /api/live                     máquinas con sus sesiones omp vivas (collab list)
+  GET  /api/live                     máquinas con sus sesiones omp vivas (collab list; las locales con "last": última respuesta)
   POST /api/live/<m>/<id>/link       {"generation": N} -> {"url","generation"} (409 stale_generation)
   POST /api/live/<m>/spawn           {"cwd","model"?,"thinking"?} -> {"host"} (omp nuevo en Herdr)
   POST /api/live/<m>/<id>/command    {"text": "/switch modelo[:nivel]" | "/compact"} en un terminal propio (204)
@@ -266,6 +266,41 @@ def meta(path):
     return m
 
 
+_last_cache = {}
+
+
+def last_reply(sid):
+    """Texto plano (≤140 caracteres) de la última respuesta del asistente de una conversación local.
+
+    Solo lee el final del fichero (pueden pesar decenas de MB) y se cachea por mtime y tamaño."""
+    path = session_path(sid)
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        hit = _last_cache.get(path)
+        if hit and hit[0] == (st.st_mtime, st.st_size):
+            return hit[1]
+        with open(path, "rb") as fh:
+            fh.seek(max(0, st.st_size - (256 << 10)))
+            lines = fh.read().split(b"\n")
+    except OSError:
+        return None
+    last = None
+    for line in reversed(lines[1:] if st.st_size > (256 << 10) else lines):  # la primera línea puede venir cortada
+        try:
+            msg = json.loads(line).get("message") or {}
+        except ValueError:
+            continue
+        if msg.get("role") == "assistant":
+            text = " ".join(re.sub(r"[*`]+|^#+ ", "", text_of(msg.get("content")), flags=re.M).split())
+            if text:
+                last = text[:140]
+                break
+    _last_cache[path] = ((st.st_mtime, st.st_size), last)
+    return last
+
+
 def externally_open():
     """Ficheros de sesión que otro proceso omp (Herdr, terminal) tiene abiertos."""
     mine, out = AGENTS.pids(), set()
@@ -463,6 +498,9 @@ def fetch(machine, fresh=False):
                 save_owned()
             hosts = [{**h, "machine": machine, "closable": (machine, h["instanceId"]) in OWNED,
                       "commands": OWNED.get((machine, h["instanceId"]), "").startswith("hc:")} for h in hosts]
+        if MACHINES[machine] == "local":  # el fichero de sesión solo se ve en esta máquina; fuera del candado
+            for h in hosts:
+                h["last"] = last_reply(h["sessionId"])
         out = {"name": machine, "online": True, "error": None, "hosts": hosts}
     except (RuntimeError, OSError, ValueError, KeyError) as e:
         out = {"name": machine, "online": False, "error": str(e) or type(e).__name__, "hosts": []}

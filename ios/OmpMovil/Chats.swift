@@ -83,7 +83,7 @@ struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                GlassIconButton(icon: .menu, label: "Chats", id: "home.chats") { store.open(.chats) }
+                GlassIconButton(icon: .menu, label: "Chats", id: "home.chats") { store.openDrawer() }
             }
             .sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .topBarTrailing) {
@@ -151,25 +151,19 @@ struct HomeView: View {
     }
 }
 
-// MARK: - Lista de chats (ruta .chats)
+// MARK: - Cajón lateral de chats
 
-private enum SessionItem: Identifiable {
-    case header(String)
-    case session(SessionInfo)
-
-    var id: String {
-        switch self {
-        case .header(let title): "header:\(title)"
-        case .session(let s): s.id
-        }
-    }
-}
-
-struct SessionListView: View {
+/// Cajón que abre el ☰ de Inicio y de Code: la pantalla principal se desplaza a la derecha (ver `MainView`).
+struct ChatsDrawer: View {
     @Environment(AppStore.self) private var store
     @State private var query = ""
+    @State private var expanded = false
     @State private var retrying = false
     @State private var failure: String?
+    @FocusState private var searching: Bool
+
+    private static let collapsedCount = 9
+    private let margin: CGFloat = 24
 
     private var filtered: [SessionInfo] {
         store.sessions.filter {
@@ -177,47 +171,46 @@ struct SessionListView: View {
         }.sorted { $0.updated > $1.updated }
     }
 
-    private var items: [SessionItem] {
-        let calendar = Calendar.current
-        let weekStart = calendar.dateInterval(of: .weekOfYear, for: Date())?.start ?? calendar.startOfDay(for: Date())
-        var today: [SessionInfo] = []
-        var week: [SessionInfo] = []
-        var older: [SessionInfo] = []
-        for session in filtered {
-            if calendar.isDateInToday(session.date) { today.append(session) }
-            else if session.date >= weekStart { week.append(session) }
-            else { older.append(session) }
-        }
-        var result: [SessionItem] = []
-        for (title, group) in [("Hoy", today), ("Esta semana", week), ("Anteriores", older)] where !group.isEmpty {
-            result.append(.header(title))
-            result.append(contentsOf: group.map { SessionItem.session($0) })
-        }
-        return result
+    /// Chat abierto ahora en la pestaña visible: encabeza el cajón y no se repite en «Recientes».
+    private var current: (id: String, title: String)? {
+        guard case .session(let id, let title, _)? = store.path(store.tab).last else { return nil }
+        return (id, title)
+    }
+
+    private var recentSource: [SessionInfo] {
+        query.isEmpty ? filtered.filter { $0.id != current?.id } : filtered
+    }
+
+    private var recents: [SessionInfo] {
+        expanded || !query.isEmpty ? recentSource : Array(recentSource.prefix(Self.collapsedCount))
     }
 
     var body: some View {
-        content
-            .ompScreen()
-            .navigationTitle("Chats")
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { store.sheet = .settings } label: {
-                        CIcon(.gear, size: 20).foregroundStyle(Color.omp.texto)
-                    }
-                    .accessibilityLabel("Ajustes")
-                    .accessibilityIdentifier("sessions.settings")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { store.showRoot(.chat) } label: {
-                        CIcon(.pencil, size: 20).foregroundStyle(Color.omp.texto)
-                    }
-                    .accessibilityLabel("Nuevo chat")
-                    .accessibilityIdentifier("sessions.new")
-                }
+        VStack(spacing: 0) {
+            Text("Claude")
+                .font(.claudeSerif(size: 34))
+                .foregroundStyle(Color.omp.texto)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, margin)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+                .accessibilityAddTraits(.isHeader)
+            content
+            bottomBar
+        }
+        .frame(maxHeight: .infinity)
+        .ompScreen()
+        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
+            if drag.translation.width < -40 { store.drawerOpen = false }
+        })
+        .onChange(of: store.drawerOpen) { _, open in
+            if !open {
+                searching = false
+                query = ""
+                expanded = false
             }
-            .failureAlert("No se ha podido cerrar el chat", message: $failure)
+        }
+        .failureAlert("No se ha podido cerrar el chat", message: $failure)
     }
 
     @ViewBuilder private var content: some View {
@@ -234,83 +227,150 @@ struct SessionListView: View {
     }
 
     private var list: some View {
-        List {
-            ChatsSearchField(text: $query, prompt: "Buscar", id: "sessions.search")
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-            if let error = store.sessionsError {
-                connectionBanner(error)
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-            }
-            if filtered.isEmpty {
-                emptyView
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-            } else {
-                ForEach(items) { item in
-                    switch item {
-                    case .header(let title):
-                        Text(title)
-                            .font(.claude(size: 15, weight: .medium))
-                            .foregroundStyle(Color.omp.texto2)
-                            .accessibilityAddTraits(.isHeader)
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 2, trailing: 20))
-                    case .session(let s):
-                        Button {
-                            store.open(.session(id: s.id, title: s.displayTitle, draft: nil))
-                        } label: {
-                            SessionRow(s: s)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("session.\(s.id)")
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) { Task { await close(s) } } label: {
-                                Label("Cerrar", systemImage: "xmark")
-                            }
-                        }
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let error = store.sessionsError {
+                    connectionBanner(error)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                }
+                if query.isEmpty, let current {
+                    navRow("drawer.current", action: { store.drawerOpen = false }) {
+                        CIcon(.bubble, size: 22).frame(width: 24)
+                        Text(current.title).lineLimit(1)
                     }
                 }
+                sectionTitle("Recientes")
+                if recents.isEmpty && (!query.isEmpty || current == nil) {
+                    Text(query.isEmpty ? "Sin chats" : "No hay resultados para “\(query)”")
+                        .font(.claude(size: 17))
+                        .foregroundStyle(Color.omp.texto3)
+                        .padding(.horizontal, margin)
+                        .padding(.vertical, 12)
+                }
+                ForEach(recents) { sessionRow($0) }
+                if query.isEmpty && recentSource.count > Self.collapsedCount {
+                    Button {
+                        withAnimation(.snappy) { expanded.toggle() }
+                    } label: {
+                        Text(expanded ? "Mostrar menos" : "Mostrar más")
+                            .font(.claude(size: 17))
+                            .foregroundStyle(Color.omp.texto2)
+                            .padding(.horizontal, margin)
+                            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("drawer.more")
+                }
+                if query.isEmpty {
+                    sectionTitle("Más")
+                    tabRow(.projects, icon: .projectsOutline)
+                    tabRow(.code, icon: .code)
+                    tabRow(.artifacts, icon: .artifacts)
+                }
             }
+            .padding(.bottom, 16)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refreshSessions() }
     }
 
-    private var emptyView: some View {
-        VStack(spacing: 12) {
-            CIcon(query.isEmpty ? .chatsOutline : .search, size: 36).foregroundStyle(Color.omp.texto3)
-                .accessibilityHidden(true)
-            Text(query.isEmpty ? "Sin chats" : "No hay resultados para “\(query)”")
-                .font(.claude(size: 20, weight: .semibold))
-            if query.isEmpty {
-                Text("Empieza un chat nuevo para trabajar con omp.")
-                    .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
-                Button { store.showRoot(.chat) } label: {
-                    Text("Nuevo chat")
-                        .font(.claude(.body).weight(.semibold))
-                        .foregroundStyle(Color.omp.sobreAcento)
-                        .padding(.horizontal, 24)
-                        .frame(minHeight: 48)
-                        .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
-                .accessibilityIdentifier("sessions.emptyNew")
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.claude(size: 17, weight: .medium))
+            .foregroundStyle(Color.omp.texto2)
+            .padding(.horizontal, margin)
+            .padding(.top, 28)
+            .padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Fila de 48 pt con título de 19 pt; el icono es opcional y deja el texto alineado con el resto.
+    private func navRow<Label: View>(_ id: String, action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
+        Button(action: action) {
+            HStack(spacing: 16) { label() }
+                .font(.claude(size: 19))
+                .foregroundStyle(Color.omp.texto)
+                .padding(.horizontal, margin)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
+    private func tabRow(_ tab: AppTab, icon: CI) -> some View {
+        navRow("drawer.tab.\(tab.rawValue)", action: { store.showRoot(tab) }) {
+            CIcon(icon, size: 22).frame(width: 24)
+            Text(tab.label)
+        }
+    }
+
+    private func sessionRow(_ s: SessionInfo) -> some View {
+        let note: String? = s.busy ? "Trabajando" : s.host?.inputRequired == true ? "Esperando respuesta" : nil
+        return navRow("session.\(s.id)", action: { store.open(.session(id: s.id, title: s.displayTitle, draft: nil)) }) {
+            TaggedTitle(title: s.displayTitle, size: 19)
+            Spacer(minLength: 8)
+            if s.busy {
+                SparkMark(size: 16, working: true)
+            } else if note != nil {
+                Circle().fill(Color.omp.aviso).frame(width: 8, height: 8)
             }
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity, minHeight: 280)
-        .padding(20)
+        .accessibilityLabel(note.map { "\(s.displayTitle), \($0)" } ?? s.displayTitle)
+        .accessibilityHint("Abrir chat")
+        .contextMenu {
+            Button(role: .destructive) { Task { await close(s) } } label: {
+                Label("Cerrar", systemImage: "xmark")
+            }
+        }
+    }
+
+    private var bottomBar: some View {
+        let fill = Color.omp.texto.opacity(0.14)
+        return HStack(spacing: 12) {
+            Button { store.sheet = .settings } label: {
+                CIcon(.gear, size: 22)
+                    .foregroundStyle(Color.omp.texto)
+                    .frame(width: 52, height: 52)
+                    .background(fill, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Ajustes")
+            .accessibilityIdentifier("sessions.settings")
+            HStack(spacing: 0) {
+                TextField("Buscar", text: $query, prompt: Text("Buscar").foregroundStyle(Color.omp.texto3))
+                    .font(.claude(size: 19))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($searching)
+                    .accessibilityIdentifier("sessions.search")
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        CIcon(.xmark, size: 14).foregroundStyle(Color.omp.texto2).frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Borrar búsqueda")
+                }
+            }
+            .padding(.leading, 20)
+            .padding(.trailing, query.isEmpty ? 20 : 4)
+            .frame(height: 52)
+            .background(fill, in: Capsule())
+            Button { store.showRoot(.chat) } label: {
+                CIcon(.pencil, size: 22)
+                    .foregroundStyle(Color.omp.fondo)
+                    .frame(width: 52, height: 52)
+                    .background(Color.omp.texto, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Nuevo chat")
+            .accessibilityIdentifier("sessions.new")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     private func offlineView(_ message: String) -> some View {
@@ -363,7 +423,7 @@ struct SessionListView: View {
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 20)
-        .padding(.vertical, 60)
+        .padding(.vertical, 24)
         .frame(maxWidth: .infinity)
     }
 

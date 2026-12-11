@@ -35,7 +35,8 @@ struct CodeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Code")
-                    .claudeLargeTitle()
+                    .font(.claude(size: 28, weight: .bold))
+                    .foregroundStyle(Color.omp.texto)
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                     .accessibilityAddTraits(.isHeader)
@@ -71,7 +72,7 @@ struct CodeView: View {
         // Un solo contenedor: los dos cristales se funden al acercarse, como en Claude.
         GlassEffectContainer(spacing: 16) {
         HStack {
-            GlassIconButton(icon: .menu, label: "Chats", id: "code.menu") { store.open(.chats) }
+            GlassIconButton(icon: .menu, label: "Chats", id: "code.menu") { store.openDrawer() }
             Spacer()
             HStack(spacing: 0) {
                 Button {
@@ -187,7 +188,7 @@ struct CodeView: View {
                 .frame(width: 8, height: 8)
         }
         .padding(.horizontal, 20)
-        .frame(minHeight: 56)
+        .frame(minHeight: 48)
         .accessibilityElement(children: .combine)
         .accessibilityValue(m.online ? "En línea" : "Sin conexión")
         .accessibilityIdentifier("live.machine.\(m.name)")
@@ -288,7 +289,7 @@ struct CodeView: View {
     }
 }
 
-/// Fila de sesión viva al estilo de Claude: título, carpeta · máquina · hace cuánto, e indicador de actividad.
+/// Fila de sesión viva al estilo de Claude: título, resumen de la última respuesta e indicador de estado.
 struct LiveRow: View {
     let h: LiveHost
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -310,7 +311,9 @@ struct LiveRow: View {
         return h.busy == true ? "Trabajando" : "En espera"
     }
 
-    private var subtitle: String {
+    /// Resumen de una línea: última respuesta del asistente; sin ella, «carpeta · máquina · hace X».
+    private var summary: String {
+        if let last = h.last, !last.isEmpty { return last }
         var parts = [h.folder, h.machine, started]
         if h.participants > 1 { parts.append("\(h.participants) participantes") }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -320,7 +323,7 @@ struct LiveRow: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 TaggedTitle(title: h.displayTitle, size: 17, lines: dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                Text(subtitle)
+                Text(summary)
                     .font(.claude(size: 15))
                     .foregroundStyle(Color.omp.texto3)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -340,17 +343,18 @@ struct LiveRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(h.displayTitle), \(h.folder), \(h.machine), \(status)")
+        .accessibilityValue(summary)
         .accessibilityHint("Abrir sesión")
         .accessibilityAddTraits(.isButton)
     }
 
     @ViewBuilder private var indicator: some View {
         if h.inputRequired {
-            Circle().fill(Color.omp.aviso).frame(width: 10, height: 10)
+            Circle().fill(Color.omp.aviso).frame(width: 12, height: 12)
         } else if h.busy == true {
             ProgressView().controlSize(.small).tint(.omp.acento)
         } else {
-            Circle().strokeBorder(Color.omp.texto3, lineWidth: 1.5).frame(width: 10, height: 10)
+            Circle().strokeBorder(Color.omp.texto3, lineWidth: 1.5).frame(width: 12, height: 12)
         }
     }
 }

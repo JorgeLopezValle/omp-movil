@@ -56,9 +56,12 @@ def make_host(machine, instance, cwd, name=None, **extra):
 
 LIVE = {
     "servidor": {"online": True, "error": None, "hosts": [
-        make_host("servidor", "aaaaaaaaaaaaaaaa", "/home/jorlo/omp-movil", "Arreglar la reconexión", busy=True),
-        make_host("servidor", "bbbbbbbbbbbbbbbb", "/home/jorlo/kodi", "KODI: Revisar la caja de Kodi", inputRequired=True, inputKind="approval", busy=False)]},
-    "P1": {"online": True, "error": None, "hosts": [make_host("P1", "cccccccccccccccc", "/home/jorlo/proyectos", "Probar el visor")]},
+        make_host("servidor", "aaaaaaaaaaaaaaaa", "/home/jorlo/omp-movil", "Arreglar la reconexión", busy=True,
+                  last="Reconecto el socket al volver a primer plano y repito el último envío pendiente."),
+        make_host("servidor", "bbbbbbbbbbbbbbbb", "/home/jorlo/kodi", "KODI: Revisar la caja de Kodi", inputRequired=True, inputKind="approval", busy=False,
+                  last="Antes de reiniciar CoreELEC necesito tu permiso para borrar la caché de miniaturas.")]},
+    "P1": {"online": True, "error": None, "hosts": [make_host("P1", "cccccccccccccccc", "/home/jorlo/proyectos", "Probar el visor",
+                                                              last="El visor ya abre los STL grandes sin congelarse; falta probarlo con el modelo de la caja.")]},
     "P2": {"online": False, "error": "sin conexión", "hosts": []},
 }
 DIRS = {"servidor": ["/home/jorlo/omp-movil", "/home/jorlo/kodi"], "P1": ["/home/jorlo/proyectos"], "P2": []}
