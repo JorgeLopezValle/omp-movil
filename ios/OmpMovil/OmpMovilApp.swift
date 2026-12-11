@@ -117,6 +117,9 @@ struct MainView: View {
                         .opacity(shown ? 1 : 0)
                         .allowsHitTesting(shown)
                         .accessibilityHidden(!shown)
+                        // accessibilityHidden no llega dentro del NavigationStack: la visible va encima para
+                        // que la prueba de toque de accesibilidad no encuentre antes la de otra pestaña.
+                        .zIndex(shown ? 1 : 0)
                 }
             }
             ClaudeTabBar()

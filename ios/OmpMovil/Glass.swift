@@ -14,6 +14,8 @@ struct GlassIconButton: View {
             }
             .foregroundStyle(Color.omp.texto)
             .frame(width: 44, height: 44)
+            // Sin esto solo cuentan los trazos del icono: el ☰ de dos rayas finas casi nunca recibía el toque.
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .glassEffect(.ompButton, in: .circle)

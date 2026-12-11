@@ -83,7 +83,10 @@ struct ArtifactsView: View {
             Text(failure ?? "")
         }
         .sensoryFeedback(.error, trigger: failure)
-        .task { if !store.artifactsLoaded { await store.refreshArtifacts() } }
+        // Al entrar en la pestaña se reintenta si la carga del arranque falló.
+        .task(id: store.tab == .artifacts) {
+            if !store.artifactsLoaded || store.artifactsError != nil { await store.refreshArtifacts() }
+        }
     }
 
     // MARK: barra superior
