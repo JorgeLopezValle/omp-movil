@@ -57,7 +57,7 @@ def make_host(machine, instance, cwd, name=None, **extra):
 LIVE = {
     "servidor": {"online": True, "error": None, "hosts": [
         make_host("servidor", "aaaaaaaaaaaaaaaa", "/home/jorlo/omp-movil", "Arreglar la reconexión", busy=True),
-        make_host("servidor", "bbbbbbbbbbbbbbbb", "/home/jorlo/kodi", "Revisar la caja de Kodi", inputRequired=True, inputKind="approval", busy=False)]},
+        make_host("servidor", "bbbbbbbbbbbbbbbb", "/home/jorlo/kodi", "KODI: Revisar la caja de Kodi", inputRequired=True, inputKind="approval", busy=False)]},
     "P1": {"online": True, "error": None, "hosts": [make_host("P1", "cccccccccccccccc", "/home/jorlo/proyectos", "Probar el visor")]},
     "P2": {"online": False, "error": "sin conexión", "hosts": []},
 }
@@ -218,10 +218,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             now = time.time()
             self.respond({"sessions": [
-                {"id": "chat", "title": "Arreglar la reconexión del websocket al volver de segundo plano", "cwd": "/home/jorlo/omp-server", "preview": "", "updated": now, "live": True, "busy": True, "external": False},
+                {"id": "chat", "title": "WS: Arreglar la reconexión del websocket al volver de segundo plano", "cwd": "/home/jorlo/omp-server", "preview": "", "updated": now, "live": True, "busy": True, "external": False},
                 {"id": "external", "title": "Migrar el histórico de sensores a SQLite con WAL", "cwd": "/home/jorlo/casa-ha", "preview": "", "updated": now-300, "live": False, "busy": False, "external": True},
                 {"id": "live", "title": "Revisar el script de copias de seguridad de Immich", "cwd": "/home/jorlo/homelab", "preview": "", "updated": now-7200, "live": True, "busy": False, "external": False},
-                {"id": "older", "title": "Por qué tarda tanto el build de Docker", "cwd": "/home/jorlo/dockhand", "preview": "", "updated": now-172800, "live": False, "busy": False, "external": False}]})
+                {"id": "older", "title": "Por qué tarda tanto el build de Docker", "cwd": "/home/jorlo/dockhand", "preview": "", "updated": now-172800, "live": False, "busy": False, "external": False}], "herdr": None})
         elif self.path.endswith("/events"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

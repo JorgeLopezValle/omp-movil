@@ -68,3 +68,11 @@ func cleanTitle(_ s: String) -> String {
     let kept = s.unicodeScalars.filter { !(0xE000...0xF8FF).contains($0.value) && $0.value < 0xF0000 }
     return String(String.UnicodeScalarView(kept)).trimmingCharacters(in: .whitespaces)
 }
+
+/// Separa la etiqueta corta que omp pone delante del título: «DV: Arreglar…» → ("DV", "Arreglar…").
+func splitTag(_ s: String) -> (tag: String?, text: String) {
+    guard let r = s.range(of: ": "), !s[r.upperBound...].isEmpty,
+          (2...8).contains(s.distance(from: s.startIndex, to: r.lowerBound)),
+          s[..<r.lowerBound].allSatisfy({ $0.isUppercase || $0.isNumber }) else { return (nil, s) }
+    return (String(s[..<r.lowerBound]), String(s[r.upperBound...]))
+}

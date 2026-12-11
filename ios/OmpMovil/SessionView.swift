@@ -152,7 +152,7 @@ struct ChatScreen: View {
     private var contextMenu: some View {
         Menu {
             Text(model.contextPercent.map { "Contexto usado: \(Int($0.rounded())) %" } ?? "Contexto sin medir todavía")
-            if !model.isCollab {
+            if model.canCommand {
                 Button { Task { await model.compact() } } label: {
                     Label("Compactar contexto", systemImage: "arrow.down.right.and.arrow.up.left")
                 }
@@ -179,7 +179,7 @@ struct ChatScreen: View {
 
     private var menu: some View {
         Menu {
-            if !model.isCollab {
+            if model.canCommand {
                 Section {
                     Button { showModels = true } label: {
                         Label("Modelo: \(model.model.name)", systemImage: "cpu")
@@ -197,7 +197,7 @@ struct ChatScreen: View {
                 }
             }
             Section {
-                if !model.isCollab {
+                if model.canCommand {
                     Button { Task { await model.compact() } } label: {
                         Label("Compactar contexto", systemImage: "arrow.down.right.and.arrow.up.left")
                     }

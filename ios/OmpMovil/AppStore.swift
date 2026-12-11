@@ -77,6 +77,8 @@ final class AppStore {
     var sessions: [SessionInfo] = []
     var sessionsError: String?
     var sessionsLoaded = false
+    /// Máquina donde la pasarela abre conversaciones en Herdr; nil = se abren por RPC en el servidor.
+    var herdr: String?
     var machines: [Machine] = []
     var liveError: String?
     var liveLoaded = false
@@ -113,7 +115,9 @@ final class AppStore {
 
     func refreshSessions() async {
         do {
-            sessions = try await api.sessions()
+            let r = try await api.sessions()
+            sessions = r.sessions
+            herdr = r.herdr
             sessionsError = nil
         } catch {
             sessionsError = error.localizedDescription
@@ -148,6 +152,16 @@ final class AppStore {
         _ = await (a, b, c)
     }
 
+    /// Conversaciones y sesiones vivas cada 2 s mientras la app está en primer plano.
+    func poll() async {
+        while !Task.isCancelled {
+            async let a: Void = refreshSessions()
+            async let b: Void = refreshLive()
+            _ = await (a, b)
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
     // MARK: navegación
 
     func path(_ t: AppTab) -> [Route] { paths[t] ?? [] }
@@ -167,11 +181,14 @@ final class AppStore {
         tab = t
     }
 
-    /// Crea una conversación en el servidor y la abre con el borrador, que la propia pantalla envía.
+    /// Crea una conversación y la abre con el borrador, que la propia pantalla envía:
+    /// en un terminal de Herdr si la pasarela puede, si no por RPC en el servidor.
     func startChat(cwd: String = chatFolder, draft: Draft, in t: AppTab = .chat) async throws {
-        let id = try await api.newSession(cwd: cwd)
-        open(.session(id: id, title: draft.title, draft: draft), in: t)
-        Task { await refreshSessions() }
+        if let herdr {
+            open(.live(try await api.spawn(machine: herdr, cwd: cwd, model: nil, thinking: nil), draft: draft), in: t)
+        } else {
+            open(.session(id: try await api.newSession(cwd: cwd), title: draft.title, draft: draft), in: t)
+        }
     }
 
     /// Enlaces `ompmovil://live/<máquina>/<instanceId>` y `ompmovil://session/<id>`.

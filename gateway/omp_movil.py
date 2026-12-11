@@ -2,21 +2,24 @@
 """Pasarela HTTP + SSE entre la app OmpMovil del iPhone y procesos `omp --mode rpc-ui`.
 
 API (todas con `Authorization: Bearer <token>` salvo /app.ipa):
-  GET  /api/sessions                 lista de conversaciones guardadas
+  GET  /api/sessions                 {"sessions": [...], "herdr": máquina|null}; cada sesión con su "host" Collab si lo tiene
   POST /api/sessions {"cwd": "..."}  conversación nueva -> {"id": ...}
   GET  /api/sessions/<id>/events     SSE con los frames RPC de omp (chunks ya unidos)
   POST /api/sessions/<id>/rpc        comando RPC -> su respuesta (extension_ui_response -> 202)
   POST /api/sessions/<id>/close      termina el proceso omp de esa conversación
+  POST /api/sessions/<id>/open       la continúa en un terminal de Herdr -> {"host"} (409 si no se puede)
+  GET  /api/models                   modelos de chat de omp
   GET  /api/live                     máquinas con sus sesiones omp vivas (collab list)
   POST /api/live/<m>/<id>/link       {"generation": N} -> {"url","generation"} (409 stale_generation)
-  POST /api/live/<m>/spawn           {"cwd","model"?,"thinking"?} -> {"host"} (omp nuevo en tmux)
+  POST /api/live/<m>/spawn           {"cwd","model"?,"thinking"?} -> {"host"} (omp nuevo en Herdr)
+  POST /api/live/<m>/<id>/command    {"text": "/switch modelo[:nivel]" | "/compact"} en un terminal propio (204)
   POST /api/live/<m>/<id>/close      cierra un host abierto por la pasarela (204)
   GET  /api/machines/<m>/dirs        carpetas recientes de esa máquina
   POST /api/presence {"key"}         la app tiene ese chat abierto: sin avisos 45 s (204)
   GET  /app.ipa                      última IPA sin firmar
 
 Entorno: OMP_MOVIL_MACHINES=servidor=local,P1=pc (nombre=local | alias ssh);
-HA_URL, HA_TOKEN, HA_NOTIFY para avisar al iPhone vía Home Assistant.
+HA_URL, HA_TOKEN, HA_NOTIFY para avisar al iPhone vía Home Assistant; HC_BIN (cliente de Herdr).
 """
 import base64
 import glob
@@ -49,6 +52,9 @@ HA_TOKEN = os.environ.get("HA_TOKEN", "")
 HA_NOTIFY = os.environ.get("HA_NOTIFY", "")
 PRESENCE_SECS = 45
 WATCH_SECS = 12 * 3600
+HC = os.environ.get("HC_BIN", os.path.expanduser("~/.local/bin/hc"))
+LOCAL = next((m for m, t in MACHINES.items() if t == "local"), None)
+HERDR = LOCAL if os.access(HC, os.X_OK) else None  # máquina donde se abren en Herdr las conversaciones
 
 
 class Agent:
@@ -284,6 +290,7 @@ def externally_open():
 def list_sessions(limit=400):
     paths = sorted(glob.glob(os.path.join(glob.escape(SESSIONS), "*", "*.jsonl")), key=os.path.getmtime, reverse=True)
     ext = externally_open()
+    hosts = {h["sessionId"]: h for h in fetch(LOCAL)["hosts"]} if LOCAL else {}
     with AGENTS.lock:
         live = {a.session_id: a for a in AGENTS.by_id.values() if a.alive}
         live.update({k: a for k, a in AGENTS.by_id.items() if a.alive})
@@ -295,10 +302,10 @@ def list_sessions(limit=400):
             continue
         if not m["id"] or not m["first"] and not m["title"]:
             continue  # sesiones vacías
-        a = live.get(m["id"])
+        a, h = live.get(m["id"]), hosts.get(m["id"])
         out.append({"id": m["id"], "title": m["title"] or m["first"], "preview": m["first"], "cwd": m["cwd"],
-                    "updated": m["mtime"], "live": bool(a), "busy": bool(a and a.busy),
-                    "external": os.path.realpath(p) in ext})
+                    "updated": m["mtime"], "live": bool(a or h), "busy": bool(a and a.busy or h and h.get("busy")),
+                    "external": not h and os.path.realpath(p) in ext, "host": h})
         if len(out) >= limit:
             break
     return out
@@ -387,7 +394,7 @@ def artifact_content(sid, path):
 # ---- varias máquinas: sesiones omp vivas (collab) --------------------------------------------
 LOCK = threading.Lock()
 OWNED_FILE = os.path.expanduser(os.environ.get("OMP_MOVIL_OWNED", "~/.config/omp-movil/owned.json"))
-try:  # (máquina, instanceId) -> sesión tmux abierta por la pasarela; sobrevive a reinicios
+try:  # (máquina, instanceId) -> "hc:<terminal Herdr>" (o sesión tmux antigua) abierta por la pasarela
     with open(OWNED_FILE) as f:
         OWNED = {tuple(k.split("/", 1)): v for k, v in json.load(f).items()}
 except (OSError, ValueError):
@@ -405,9 +412,11 @@ def save_owned():
 
 
 _live = {}      # máquina -> (monotonic, resultado)
+_refreshing = set()
 ID_RE = re.compile(r"^[\w-]+$")
 CWD_RE = re.compile(r"^/[\w./@+ -]*$")
 ARG_RE = re.compile(r"^[\w./:@+-]+$")
+CMD_RE = re.compile(r"^/(compact|switch [\w./:@+-]+)$")
 
 
 def run(machine, argv, timeout):
@@ -424,11 +433,22 @@ def omp_argv(machine, *args):
     return [OMP if MACHINES[machine] == "local" else "omp", *args]
 
 
+def hc_argv(machine, *args):
+    return [HC if MACHINES[machine] == "local" else "hc", *args]
+
+
 def fetch(machine, fresh=False):
     with LOCK:
         hit = _live.get(machine)
-    if hit and not fresh and time.monotonic() - hit[0] < 2:
-        return hit[1]
+        if hit and not fresh:
+            age = time.monotonic() - hit[0]
+            if age < 2:
+                return hit[1]
+            if not hit[1]["online"]:  # máquina caída: se reintenta aparte y nadie espera al ssh
+                if age > 30 and machine not in _refreshing:
+                    _refreshing.add(machine)
+                    threading.Thread(target=_refresh, args=(machine,), daemon=True).start()
+                return hit[1]
     try:
         r = run(machine, omp_argv(machine, "collab", "list", "--json"), 8)
         if r.returncode:
@@ -441,13 +461,23 @@ def fetch(machine, fresh=False):
                 del OWNED[k]
             if gone:
                 save_owned()
-            hosts = [{**h, "machine": machine, "closable": (machine, h["instanceId"]) in OWNED} for h in hosts]
+            hosts = [{**h, "machine": machine, "closable": (machine, h["instanceId"]) in OWNED,
+                      "commands": OWNED.get((machine, h["instanceId"]), "").startswith("hc:")} for h in hosts]
         out = {"name": machine, "online": True, "error": None, "hosts": hosts}
     except (RuntimeError, OSError, ValueError, KeyError) as e:
         out = {"name": machine, "online": False, "error": str(e) or type(e).__name__, "hosts": []}
     with LOCK:
         _live[machine] = (time.monotonic(), out)
     return out
+
+
+def _refresh(machine):
+    try:
+        fetch(machine, True)
+    finally:
+        with LOCK:
+            _refreshing.discard(machine)
+
 
 
 def live():
@@ -566,6 +596,45 @@ def link_live(machine, iid, body):
     return 200, {"url": j["url"], "generation": j["generation"]}
 
 
+def launch(machine, cwd, args, match):
+    """Abre omp en un terminal nuevo de Herdr, con espacio propio, y espera a que publique su host Collab."""
+    first = fetch(machine, True)
+    if not first["online"]:
+        return 502, {"error": first["error"]}
+    before = {h["instanceId"] for h in first["hosts"]}
+    # hc run no hereda el entorno de la pasarela: el shell de login pone omp en el PATH
+    cmd = hc_argv(machine, "run", "--bg", "--json", "--no-parent", "--cwd", cwd, "--name", "omp-movil-" + secrets.token_hex(4),
+                  "--label", "herdr.space=sp" + secrets.token_hex(16), "--label", "herdr.tab=tb" + secrets.token_hex(16),
+                  "--", "bash", "-lc", "exec " + shlex.join(["omp", *args]))
+    r = run(machine, ["sh", "-c", f"test -d {shlex.quote(cwd)} || exit 3; exec {shlex.join(cmd)}"], 15)
+    if r.returncode == 3:
+        return 400, {"error": f"no existe la carpeta {cwd}"}
+    try:
+        addr = json.loads(r.stdout)["address"]
+    except (ValueError, KeyError, TypeError):
+        return 502, {"error": (r.stderr or r.stdout).strip()[-200:] or "Herdr no abrió el terminal"}
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        time.sleep(1)
+        for h in fetch(machine, True)["hosts"]:
+            if h["instanceId"] not in before and match(h):
+                with LOCK:
+                    OWNED[(machine, h["instanceId"])] = "hc:" + addr
+                    save_owned()
+                watch(machine, h["instanceId"])
+                return 200, {"host": {**h, "closable": True, "commands": True}}
+    kill_terminal(machine, "hc:" + addr)
+    return 504, {"error": "omp no publicó la sesión en 30 s"}
+
+
+def kill_terminal(machine, name):
+    if name.startswith("hc:"):
+        run(machine, hc_argv(machine, "kill", name[3:]), 10)
+        run(machine, hc_argv(machine, "rm", name[3:]), 10)
+    else:  # sesiones tmux de versiones anteriores
+        run(machine, ["tmux", "kill-session", "-t", name], 10)
+
+
 def spawn_live(machine, body):
     cwd, model, thinking = body.get("cwd"), body.get("model"), body.get("thinking")
     if not isinstance(cwd, str) or not CWD_RE.match(cwd) or ".." in cwd.split("/"):
@@ -573,32 +642,60 @@ def spawn_live(machine, body):
     for v in (model, thinking):
         if v is not None and not (isinstance(v, str) and ARG_RE.match(v)):
             return 400, {"error": "modelo o razonamiento no válidos"}
-    first = fetch(machine, True)
-    if not first["online"]:
-        return 502, {"error": first["error"]}
-    before = {h["instanceId"] for h in first["hosts"]}
-    name = "omp-movil-" + secrets.token_hex(4)
     args = (["--model", model] if model else []) + (["--thinking", thinking] if thinking else [])
-    cmd = ["tmux", "new-session", "-d", "-s", name, "-c", cwd, *omp_argv(machine, *args)]
-    if MACHINES[machine] == "local":  # fuera del cgroup del servicio: reiniciarlo no mata las sesiones
-        cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", *cmd]
-    r = run(machine, ["sh", "-c", f"test -d {shlex.quote(cwd)} || exit 3; exec {shlex.join(cmd)}"], 15)
-    if r.returncode == 3:
-        return 400, {"error": f"no existe la carpeta {cwd}"}
+    return launch(machine, cwd, args, lambda h: os.path.normpath(h["cwd"]) == os.path.normpath(cwd))
+
+
+def open_session(sid):
+    """Continúa una conversación guardada en Herdr; si ya está publicada, devuelve su host."""
+    path = session_path(sid)
+    if not path or not HERDR:
+        return 404, {"error": "conversación no encontrada"}
+    for h in fetch(HERDR, True)["hosts"]:
+        if h["sessionId"] == sid:
+            watch(HERDR, h["instanceId"])
+            return 200, {"host": h}
+    with AGENTS.lock:
+        a = AGENTS.by_id.get(sid)
+    if a and a.alive:
+        if a.busy or a.pending_ui:
+            return 409, {"error": "omp está trabajando en esta conversación desde el móvil; espera a que termine."}
+        a.stop()  # un solo proceso por fichero: el RPC del móvil cede el sitio a Herdr
+        end = time.monotonic() + 10
+        while a.alive and time.monotonic() < end:
+            time.sleep(0.2)
+    if os.path.realpath(path) in externally_open():
+        return 409, {"error": "Está abierta en un terminal que no la comparte; continúala allí."}
+    cwd = header(path).get("cwd") or ""
+    if not os.path.isdir(cwd):
+        cwd = os.path.expanduser("~")
+    return launch(HERDR, cwd, ["--resume", path], lambda h: h["sessionId"] == sid)
+
+
+def command_live(machine, iid, body):
+    text = body.get("text")
+    if not isinstance(text, str) or not CMD_RE.match(text):
+        return 400, {"error": "comando no permitido"}
+    with LOCK:
+        name = OWNED.get((machine, iid), "")
+    if not name.startswith("hc:"):
+        return 403, {"error": "solo en sesiones que el móvil abrió en Herdr"}
+    r = run(machine, hc_argv(machine, "send", name[3:], text), 20)
     if r.returncode:
-        return 502, {"error": r.stderr.strip()[-200:] or "tmux falló"}
-    end = time.monotonic() + 30
-    while time.monotonic() < end:
-        time.sleep(1)
-        for h in fetch(machine, True)["hosts"]:
-            if h["instanceId"] not in before and os.path.normpath(h["cwd"]) == os.path.normpath(cwd):
-                with LOCK:
-                    OWNED[(machine, h["instanceId"])] = name
-                    save_owned()
-                watch(machine, h["instanceId"])
-                return 200, {"host": {**h, "closable": True}}
-    run(machine, ["tmux", "kill-session", "-t", name], 10)
-    return 504, {"error": "omp no publicó la sesión en 30 s"}
+        return 502, {"error": (r.stderr or r.stdout).strip()[-200:] or "Herdr no aceptó el comando"}
+    return 204, None
+
+
+_models = [0.0, None]
+
+
+def models():
+    if _models[1] is None or time.monotonic() - _models[0] > 600:
+        r = subprocess.run([OMP, "models", "--kind", "chat", "--json"], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL)
+        _models[:] = [time.monotonic(), [{"provider": m["provider"], "id": m["id"], "name": m.get("name") or m["id"]}
+                                         for m in json.loads(r.stdout)["models"]]]
+    return _models[1]
 
 
 def close_live(machine, iid):
@@ -610,7 +707,7 @@ def close_live(machine, iid):
         _live.pop(machine, None)
     if not name:
         return 403, {"error": "esa sesión no la abrió la pasarela"}
-    run(machine, ["tmux", "kill-session", "-t", name], 10)
+    kill_terminal(machine, name)
     return 204, None
 
 
@@ -641,6 +738,8 @@ def post_live(parts, body):
             return link_live(machine, parts[3], body)
         if parts[4] == "close":
             return close_live(machine, parts[3])
+        if parts[4] == "command":
+            return command_live(machine, parts[3], body)
     return 404, {"error": "ruta desconocida"}
 
 
@@ -690,7 +789,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if parts == ["api", "sessions"]:
-                return self._json(200, {"sessions": list_sessions()})
+                return self._json(200, {"sessions": list_sessions(), "herdr": HERDR})
+            if parts == ["api", "models"]:
+                return self._json(200, {"models": models()})
             if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "events":
                 a = self._agent(parts[2])
                 if a:
@@ -721,6 +822,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(400, {"error": f"no existe la carpeta {cwd}"})
                 return self._json(200, {"id": AGENTS.new(cwd).session_id})
             if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
+                if parts[3] == "open":
+                    return self._reply(*open_session(parts[2]))
                 if parts[3] == "close":
                     with AGENTS.lock:
                         a = AGENTS.by_id.get(parts[2])

@@ -40,6 +40,8 @@ final class ChatModel {
     private var forkWarned = false
     var host: LiveHost?    // sesión Collab (remota); nil = sesión RPC del servidor
     var isCollab: Bool { host != nil }
+    /// Modelo, razonamiento y compactar: por RPC, o en Collab solo si la pasarela abrió el terminal en Herdr.
+    var canCommand: Bool { host.map { $0.commands == true } ?? true }
     private var collab: CollabClient?
     private var presence: Task<Void, Never>?
     private var snapshot: [JSON] = []           // entries del snapshot que aún está llegando
@@ -451,18 +453,33 @@ final class ChatModel {
     }
 
     func setModel(_ m: ModelInfo) async {
-        if isCollab { return }  // un invitado no puede cambiar de modelo
+        if isCollab {
+            await command("/switch \(m.provider)/\(m.id)" + (thinking.isEmpty ? "" : ":\(thinking)"))
+            return
+        }
         await run(["type": "set_model", "provider": .string(m.provider), "modelId": .string(m.id)])
     }
 
     func setThinking(_ level: String) async {
-        if isCollab { return }
+        if isCollab {
+            guard !model.id.isEmpty else { return }
+            if await command("/switch \(model.provider)/\(model.id):\(level)") {
+                thinking = level  // Collab no siempre informa del razonamiento
+            }
+            return
+        }
         await run(["type": "set_thinking_level", "level": .string(level)])
     }
 
     func compact() async {
-        if isCollab { return }
+        if isCollab { await command("/compact"); return }
         await run(["type": "compact"])
+    }
+
+    /// Escribe un comando de omp en el terminal de Herdr; el `state` de Collab trae luego el cambio.
+    @discardableResult private func command(_ text: String) async -> Bool {
+        guard let host, canCommand else { return false }
+        do { try await api.command(host, text); return true } catch { notice = error.localizedDescription; return false }
     }
 
     private func sendCollab(_ frame: JSON) {
@@ -474,7 +491,10 @@ final class ChatModel {
     }
 
     func models() async -> [ModelInfo] {
-        if isCollab { return [] }
+        if isCollab {
+            guard canCommand, let list = try? await api.models() else { return [] }
+            return list.map { ModelInfo(provider: $0.provider, id: $0.id, name: $0.name ?? $0.id) }
+        }
         let d = try? await api.rpc(sessionId, ["type": "get_available_models"])
         return (d?["models"]?.arrayValue ?? []).map {
             ModelInfo(provider: $0["provider"]?.stringValue ?? "", id: $0["id"]?.stringValue ?? "",

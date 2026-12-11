@@ -42,6 +42,7 @@ struct RootView: View {
 /// Las cuatro pestañas siguen vivas a la vez para no perder la navegación ni el texto escrito al cambiar.
 struct MainView: View {
     @State private var store: AppStore
+    @Environment(\.scenePhase) private var phase
 
     init(api: API) {
         _store = State(initialValue: AppStore(api: api))
@@ -83,6 +84,10 @@ struct MainView: View {
         }
         .environment(store)
         .task { await store.refreshAll() }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            await store.poll()
+        }
         .onOpenURL { store.handle($0) }
     }
 }
@@ -116,7 +121,7 @@ struct RouteView: View {
     var body: some View {
         switch route {
         case .session(let id, let title, let draft):
-            ChatScreen(api: store.api, sessionId: id, title: title, draft: draft)
+            OpenSessionView(id: id, title: title, draft: draft)
         case .live(let host, let draft):
             ChatScreen(api: store.api, host: host, draft: draft)
         case .chats:
@@ -125,6 +130,61 @@ struct RouteView: View {
             ProjectView(cwd: cwd)
         case .artifact(let artifact):
             ArtifactDetailView(artifact: artifact)
+        }
+    }
+}
+
+/// Abre una conversación guardada: en el terminal de Herdr que ya la tenga, en uno nuevo si la
+/// pasarela puede abrirlo, o por RPC en el servidor. Decide una vez al entrar.
+struct OpenSessionView: View {
+    @Environment(AppStore.self) private var store
+    let id: String
+    let title: String
+    let draft: Draft?
+    @State private var target: Target?
+    @State private var failure: String?
+
+    private enum Target { case live(LiveHost), rpc }
+
+    var body: some View {
+        switch target {
+        case .live(let host):
+            ChatScreen(api: store.api, host: host, draft: draft)
+        case .rpc:
+            ChatScreen(api: store.api, sessionId: id, title: title, draft: draft)
+        case nil:
+            VStack(spacing: 16) {
+                if let failure {
+                    Text(failure).font(.claude(.body)).foregroundStyle(Color.omp.texto)
+                    Button("Reintentar") { Task { await open() } }
+                        .font(.claude(.body).weight(.semibold))
+                    Button("Abrir aquí sin Herdr") { target = .rpc }
+                        .font(.claude(.body))
+                        .accessibilityIdentifier("open.rpc")
+                } else {
+                    ProgressView(store.herdr == nil ? "Abriendo…" : "Abriendo en Herdr…")
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.omp.fondo)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .task { await open() }
+        }
+    }
+
+    private func open() async {
+        failure = nil
+        if !store.sessionsLoaded { await store.refreshSessions() }
+        if let host = store.sessions.first(where: { $0.id == id })?.host {
+            target = .live(host)
+        } else if draft != nil || store.herdr == nil {
+            target = .rpc
+        } else {
+            do { target = .live(try await store.api.openSession(id)) }
+            catch { failure = error.localizedDescription }
         }
     }
 }

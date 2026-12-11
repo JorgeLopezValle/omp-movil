@@ -14,6 +14,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     let live: Bool
     let busy: Bool
     let external: Bool
+    /// Terminal de omp (Herdr/collab) que tiene abierta esta conversación ahora mismo.
+    let host: LiveHost?
 
     var displayTitle: String { cleanTitle(title ?? preview ?? "Sesión sin título") }
     var folder: String { (cwd as NSString?)?.lastPathComponent ?? "" }
@@ -23,6 +25,7 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
 struct LiveModel: Decodable, Hashable {
     let provider: String
     let id: String
+    var name: String?  // solo lo trae /api/models
 }
 
 /// Sesión omp viva de una máquina (Collab).
@@ -43,6 +46,8 @@ struct LiveHost: Decodable, Identifiable, Hashable {
     let busy: Bool?
     let access: String
     let closable: Bool?
+    /// La pasarela puede mandarle `/switch` y `/compact` (terminal que abrió el móvil en Herdr).
+    let commands: Bool?
 
     var id: String { "\(machine)/\(instanceId)" }
     var folder: String { (cwd as NSString).lastPathComponent }
@@ -114,9 +119,17 @@ struct API {
         return data
     }
 
-    func sessions() async throws -> [SessionInfo] {
-        struct R: Decodable { let sessions: [SessionInfo] }
-        return try JSONDecoder().decode(R.self, from: try await send("api/sessions")).sessions
+    /// Conversaciones y máquina donde la pasarela abre terminales Herdr (nil si no puede).
+    func sessions() async throws -> (sessions: [SessionInfo], herdr: String?) {
+        struct R: Decodable { let sessions: [SessionInfo]; let herdr: String? }
+        let r = try JSONDecoder().decode(R.self, from: try await send("api/sessions"))
+        return (r.sessions, r.herdr)
+    }
+
+    /// Abre la conversación en un terminal de Herdr (o devuelve el que ya la tiene).
+    func openSession(_ id: String) async throws -> LiveHost {
+        struct R: Decodable { let host: LiveHost }
+        return try JSONDecoder().decode(R.self, from: try await send("api/sessions/\(id)/open", method: "POST", body: [:], timeout: 45)).host
     }
 
     func newSession(cwd: String) async throws -> String {
@@ -183,6 +196,16 @@ struct API {
 
     func closeLive(_ h: LiveHost) async throws {
         _ = try await send("api/live/\(h.machine)/\(h.instanceId)/close", method: "POST", body: [:], timeout: 20)
+    }
+
+    /// `/switch proveedor/modelo:nivel` o `/compact` en un terminal Herdr que abrió el móvil.
+    func command(_ h: LiveHost, _ text: String) async throws {
+        _ = try await send("api/live/\(h.machine)/\(h.instanceId)/command", method: "POST", body: ["text": .string(text)], timeout: 20)
+    }
+
+    func models() async throws -> [LiveModel] {
+        struct R: Decodable { let models: [LiveModel] }
+        return try JSONDecoder().decode(R.self, from: try await send("api/models", timeout: 30)).models
     }
 
     func dirs(machine: String) async throws -> [String] {

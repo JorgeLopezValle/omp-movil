@@ -3,15 +3,11 @@ import SwiftUI
 /// Pestaña «Code»: dispositivos y sesiones omp vivas. Es la raíz de la pila de la pestaña (no crea `NavigationStack`).
 struct CodeView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.scenePhase) private var phase
     @State private var searching = false
     @State private var query = ""
     @State private var text = ""
     @State private var images: [Data] = []
     @FocusState private var searchFocused: Bool
-
-    /// Solo se consulta mientras la pestaña es visible y no hay una sesión abierta encima.
-    private var polling: Bool { phase == .active && store.tab == .code && store.path(.code).isEmpty }
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -67,13 +63,6 @@ struct CodeView: View {
             .codeStyle()
         }
         .sensoryFeedback(.selection, trigger: store.pinned.count)
-        .task(id: polling) {
-            guard polling else { return }
-            while !Task.isCancelled {
-                await store.refreshLive()
-                try? await Task.sleep(for: .seconds(5))
-            }
-        }
     }
 
     // MARK: barra superior
@@ -330,10 +319,7 @@ struct LiveRow: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(h.displayTitle)
-                    .font(.claude(size: 17))
-                    .foregroundStyle(Color.omp.texto)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                TaggedTitle(title: h.displayTitle, size: 17, lines: dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 Text(subtitle)
                     .font(.claude(size: 15))
                     .foregroundStyle(Color.omp.texto3)

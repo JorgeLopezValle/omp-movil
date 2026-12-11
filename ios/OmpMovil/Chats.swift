@@ -113,10 +113,7 @@ struct HomeView: View {
                             store.open(.session(id: s.id, title: s.displayTitle, draft: nil))
                         } label: {
                             HStack(spacing: 8) {
-                                Text(s.displayTitle)
-                                    .font(.claude(size: 15, weight: .medium))
-                                    .foregroundStyle(Color.omp.texto)
-                                    .lineLimit(1)
+                                TaggedTitle(title: s.displayTitle, size: 15, weight: .medium)
                                 Spacer(minLength: 8)
                                 Text(relativeDate(s.date))
                                     .font(.claude(size: 13))
@@ -170,7 +167,6 @@ private enum SessionItem: Identifiable {
 
 struct SessionListView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.scenePhase) private var phase
     @State private var query = ""
     @State private var retrying = false
     @State private var failure: String?
@@ -219,13 +215,6 @@ struct SessionListView: View {
                     }
                     .accessibilityLabel("Nuevo chat")
                     .accessibilityIdentifier("sessions.new")
-                }
-            }
-            .task(id: phase) {
-                guard phase == .active else { return }
-                while !Task.isCancelled {
-                    await store.refreshSessions()
-                    try? await Task.sleep(for: .seconds(5))
                 }
             }
             .failureAlert("No se ha podido cerrar el chat", message: $failure)
@@ -405,14 +394,22 @@ struct SessionListView: View {
     }
 }
 
-/// Fila de chat: título y fecha; marca de proceso vivo, ocupado o abierto en el PC.
+/// Fila de chat: etiqueta, título, estado (trabajando, esperando, abierta en Herdr…), carpeta y fecha.
 struct SessionRow: View {
     let s: SessionInfo
 
     private var status: String {
         if s.busy { return "Trabajando" }
-        if s.external { return "Abierta también en el PC" }
-        return s.live ? "Proceso vivo" : ""
+        if s.host?.inputRequired == true { return "Esperando respuesta" }
+        if let h = s.host { return "Abierta en Herdr · \(h.machine)" }
+        if s.external { return "Abierta en otra terminal" }
+        return s.live ? "Abierta aquí" : ""
+    }
+
+    private var statusColor: Color {
+        if s.busy { return Color.omp.acentoTexto }
+        if s.host?.inputRequired == true || s.external { return Color.omp.aviso }
+        return Color.omp.exito
     }
 
     private var subtitle: String {
@@ -422,11 +419,13 @@ struct SessionRow: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(s.displayTitle)
-                    .font(.claude(size: 17, weight: .medium))
-                    .foregroundStyle(Color.omp.texto)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                TaggedTitle(title: s.displayTitle, size: 17, weight: .medium, lines: 2)
+                if !status.isEmpty {
+                    Text(status)
+                        .font(.claude(size: 14, weight: .medium))
+                        .foregroundStyle(statusColor)
+                        .lineLimit(1)
+                }
                 Text(subtitle)
                     .font(.claude(size: 14))
                     .foregroundStyle(Color.omp.texto2)
@@ -449,10 +448,41 @@ struct SessionRow: View {
     @ViewBuilder private var marker: some View {
         if s.busy {
             SparkMark(size: 20, working: true)
-        } else if s.external {
-            CIcon(.laptop, size: 18).foregroundStyle(Color.omp.aviso)
+        } else if s.host?.inputRequired == true {
+            Circle().fill(Color.omp.aviso).frame(width: 8, height: 8)
+        } else if s.host != nil || s.external {
+            CIcon(.laptop, size: 18).foregroundStyle(s.external ? Color.omp.aviso : Color.omp.exito)
         } else if s.live {
             Circle().fill(Color.omp.exito).frame(width: 8, height: 8)
+        }
+    }
+}
+
+/// Título con la etiqueta de omp («DV:», «HA:») como cápsula delante del texto.
+struct TaggedTitle: View {
+    let title: String
+    var size: CGFloat = 17
+    var weight: Font.Weight = .regular
+    var lines: Int? = 1
+
+    var body: some View {
+        let (tag, text) = splitTag(title)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let tag {
+                Text(tag)
+                    .font(.claude(size: 11, weight: .semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(Color.omp.acentoTexto)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.omp.veloAcento, in: Capsule())
+                    .fixedSize()
+            }
+            Text(text)
+                .font(.claude(size: size, weight: weight))
+                .foregroundStyle(Color.omp.texto)
+                .lineLimit(lines)
+                .multilineTextAlignment(.leading)
         }
     }
 }
