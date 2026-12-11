@@ -75,11 +75,9 @@ struct ChatScreen: View {
                 .padding(.vertical, 14)
             }
             .defaultScrollAnchor(.bottom)
-            // La LazyVStack estima alturas y al medir el Markdown el contenido encoge: sin esto el
-            // desplazamiento se quedaba pasado del final y abría con un hueco vacío bajo el último mensaje.
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: model.messages.count) { proxy.scrollTo("fondo", anchor: .bottom) }
+            .onAppear { settle(proxy) }
+            .onChange(of: model.messages.count) { settle(proxy) }
             .onChange(of: model.messages.last?.blocks.last?.text.count) { proxy.scrollTo("fondo", anchor: .bottom) }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar }
@@ -126,6 +124,18 @@ struct ChatScreen: View {
         .onChange(of: model.connected) { sendDraftIfNeeded() }
         .onChange(of: model.busy) {
             if !model.busy { Task { await store.refreshArtifacts() } }  // el turno puede haber creado artefactos
+        }
+    }
+
+    /// La LazyVStack estima alturas y, al medir el Markdown, el contenido encoge: un único scrollTo
+    /// se quedaba pasado del final y abría con un hueco vacío bajo el último mensaje. Se repite tras medir.
+    private func settle(_ proxy: ScrollViewProxy) {
+        proxy.scrollTo("fondo", anchor: .bottom)
+        Task {
+            for ms in [120, 400] {
+                try? await Task.sleep(for: .milliseconds(ms))
+                proxy.scrollTo("fondo", anchor: .bottom)
+            }
         }
     }
 

@@ -203,7 +203,6 @@ struct OpenSessionView: View {
                         .padding(.vertical, 14)
                     }
                     .defaultScrollAnchor(.bottom)
-                    .defaultScrollAnchor(.bottom, for: .sizeChanges)
                     .safeAreaBar(edge: .bottom, spacing: 0) {
                         status
                             .padding(16)
