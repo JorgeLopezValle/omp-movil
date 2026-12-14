@@ -274,6 +274,8 @@ private struct ToolFullOutput: View {
                     .padding(20)
                     .accessibilityIdentifier("full-output-text")
             }
+            // Una salida estrecha, si no, queda centrada en horizontal.
+            .defaultScrollAnchor(.topLeading)
             .accessibilityIdentifier("full-output")
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
