@@ -64,9 +64,8 @@ struct HomeView: View {
         }
     }
 
-    private var recents: [SessionInfo] {
-        Array(store.sessions.sorted { $0.updated > $1.updated }.prefix(3))
-    }
+    /// La pasarela ya manda las conversaciones por fecha, de más reciente a más antigua.
+    private var recents: [SessionInfo] { Array(store.sessions.prefix(3)) }
 
     var body: some View {
         ViewThatFits(in: .vertical) {
@@ -84,7 +83,7 @@ struct HomeView: View {
         })
         .ompScreen()
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            Composer(text: $text, images: $images, placeholder: "Pregunta a Claude", onSend: { Task { await send() } })
+            Composer(text: $text, images: $images, placeholder: "Pregunta a Claude", sending: sending, onSend: { Task { await send() } })
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
         }
@@ -100,7 +99,7 @@ struct HomeView: View {
             .sharedBackgroundVisibility(.hidden)
         }
         .failureAlert("No se ha podido crear el chat", message: $failure)
-        .sensoryFeedback(.error, trigger: failure)
+        .sensoryFeedback(.error, trigger: failure) { _, new in new != nil }
     }
 
     private func center(showRecents: Bool) -> some View {
@@ -152,13 +151,16 @@ struct HomeView: View {
         let draft = Draft(text: text, images: images)
         guard !draft.isEmpty, !sending else { return }
         sending = true
+        // El compositor se vacía al enviar para poder seguir escribiendo; si falla, vuelve lo enviado.
+        text = ""
+        images = []
         defer { sending = false }
         do {
             try await store.startChat(draft: draft)
-            text = ""
-            images = []
         } catch {
-            failure = error.localizedDescription
+            text = text.isEmpty ? draft.text : draft.text + "\n" + text
+            images = draft.images + images
+            if !error.isCancellation { failure = error.localizedDescription }
         }
     }
 }
@@ -172,14 +174,18 @@ struct ChatsDrawer: View {
     @State private var expanded = false
     @State private var retrying = false
     @State private var failure: String?
+    /// Chat que se va a cerrar, pendiente de confirmar.
+    @State private var closing: SessionInfo?
+    @State private var closed = 0
     @FocusState private var searching: Bool
 
     private static let collapsedCount = 9
     private let margin: CGFloat = 24
 
     private var filtered: [SessionInfo] {
-        store.sessions.filter {
-            query.isEmpty || "\($0.displayTitle) \($0.preview ?? "") \($0.cwd ?? "")".localizedCaseInsensitiveContains(query)
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.sessions.filter {
+            q.isEmpty || "\($0.displayTitle) \($0.preview ?? "") \($0.cwd ?? "")".localizedStandardContains(q)
         }.sorted { $0.updated > $1.updated }
     }
 
@@ -212,10 +218,12 @@ struct ChatsDrawer: View {
         }
         .frame(maxHeight: .infinity)
         .ompScreen()
-        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { drag in
-            if drag.translation.width < -40 { store.drawerOpen = false }
-        })
         .failureAlert("No se ha podido cerrar el chat", message: $failure)
+        .confirmationDialog("¿Cerrar la sesión?", isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
+                            titleVisibility: .visible, presenting: closing) { s in
+            Button("Cerrar", role: .destructive) { Task { await close(s) } }
+        } message: { Text($0.displayTitle) }
+        .sensoryFeedback(.success, trigger: closed)
     }
 
     @ViewBuilder private var content: some View {
@@ -233,7 +241,7 @@ struct ChatsDrawer: View {
 
     private var list: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if let error = store.sessionsError {
                     connectionBanner(error)
                         .padding(.horizontal, 16)
@@ -255,8 +263,9 @@ struct ChatsDrawer: View {
                 }
                 ForEach(recents) { sessionRow($0) }
                 if query.isEmpty && recentSource.count > Self.collapsedCount {
+                    // Sin animar: insertar de golpe cientos de filas animadas congelaba el cajón.
                     Button {
-                        withAnimation(.snappy) { expanded.toggle() }
+                        expanded.toggle()
                     } label: {
                         Text(expanded ? "Mostrar menos" : "Mostrar más")
                             .font(.claude(size: 17))
@@ -276,6 +285,8 @@ struct ChatsDrawer: View {
                 }
             }
             .padding(.bottom, 16)
+            // Solo las primeras filas: al expandir cambia el resto, pero ese cambio no se anima.
+            .animation(.snappy, value: recents.prefix(Self.collapsedCount).map(\.id))
         }
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refreshSessions() }
@@ -326,8 +337,11 @@ struct ChatsDrawer: View {
         .accessibilityLabel(note.map { "\(s.displayTitle), \($0)" } ?? s.displayTitle)
         .accessibilityHint("Abrir chat")
         .contextMenu {
-            Button(role: .destructive) { Task { await close(s) } } label: {
-                Label("Cerrar", systemImage: "xmark")
+            // Cerrar solo tiene efecto si hay un proceso: el agente RPC del servidor o un terminal de Herdr.
+            if s.host?.closable == true || (s.host == nil && s.live) {
+                Button(role: .destructive) { closing = s } label: {
+                    Label("Cerrar", systemImage: "xmark")
+                }
             }
         }
     }
@@ -451,10 +465,13 @@ struct ChatsDrawer: View {
 
     @MainActor private func close(_ s: SessionInfo) async {
         do {
-            try await store.api.close(s.id)
-            await store.refreshSessions()
+            if let host = s.host { try await store.api.closeLive(host) } else { try await store.api.close(s.id) }
+            closed += 1
+            async let sessions: Void = store.refreshSessions()
+            async let live: Void = store.refreshLive()
+            _ = await (sessions, live)
         } catch {
-            failure = error.localizedDescription
+            if !error.isCancellation { failure = error.localizedDescription }
         }
     }
 }
@@ -560,8 +577,9 @@ struct ProjectsView: View {
     @State private var retrying = false
 
     private var filtered: [Project] {
-        store.projects.filter {
-            query.isEmpty || "\($0.name) \($0.cwd)".localizedCaseInsensitiveContains(query)
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return store.projects.filter {
+            q.isEmpty || "\($0.name) \($0.cwd)".localizedStandardContains(q)
         }
     }
 
@@ -587,25 +605,31 @@ struct ProjectsView: View {
                 .tint(.omp.acento)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                VStack(spacing: 12) {
-                    if store.projects.isEmpty {
-                        if let error = store.sessionsError { errorView(error) } else { emptyView }
-                    } else {
-                        ChatsSearchField(text: $query, prompt: "Buscar", id: "projects.search")
-                        if filtered.isEmpty {
-                            Text("No hay resultados para “\(query)”")
-                                .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
-                                .padding(.top, 40)
+            let rows = filtered
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 12) {
+                        if store.projects.isEmpty {
+                            if let error = store.sessionsError { errorView(error) } else { emptyView }
+                        } else {
+                            ChatsSearchField(text: $query, prompt: "Buscar", id: "projects.search").id("top")
+                            if rows.isEmpty {
+                                Text("No hay resultados para “\(query)”")
+                                    .font(.claude(.subheadline)).foregroundStyle(Color.omp.texto2)
+                                    .padding(.top, 40)
+                            }
+                            ForEach(rows) { project in card(project) }
                         }
-                        ForEach(filtered) { project in card(project) }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 20)
+                    .animation(.snappy, value: rows.map(\.id))
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 20)
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable { await store.refreshSessions() }
+                // Tocar otra vez la pestaña Proyectos estando en su raíz sube la lista, como en iOS.
+                .onChange(of: store.topTicks[.projects]) { withAnimation(.snappy) { proxy.scrollTo("top", anchor: .top) } }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable { await store.refreshSessions() }
         }
     }
 
@@ -724,9 +748,10 @@ struct ProjectView: View {
     }
 
     var body: some View {
-        ScrollView {
+        let rows = chats
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if chats.isEmpty {
+                if rows.isEmpty {
                     Text("Aún no hay chats en este proyecto. Escribe abajo para empezar uno.")
                         .font(.claude(.subheadline))
                         .foregroundStyle(Color.omp.texto2)
@@ -734,7 +759,7 @@ struct ProjectView: View {
                         .padding(.top, 24)
                 } else {
                     SectionHeader("Chats")
-                    ForEach(chats) { s in
+                    ForEach(rows) { s in
                         Button {
                             store.open(.session(id: s.id, title: s.displayTitle, draft: nil), in: .projects)
                         } label: {
@@ -747,12 +772,13 @@ struct ProjectView: View {
                 }
             }
             .padding(.bottom, 12)
+            .animation(.snappy, value: rows.map(\.id))
         }
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refreshSessions() }
         .ompScreen()
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            Composer(text: $text, images: $images, placeholder: "Escribe a Claude…", onSend: { Task { await send() } })
+            Composer(text: $text, images: $images, placeholder: "Escribe a Claude…", sending: sending, onSend: { Task { await send() } })
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
         }
@@ -760,20 +786,23 @@ struct ProjectView: View {
         .navigationSubtitle(shortPath(cwd))
         .navigationBarTitleDisplayMode(.inline)
         .failureAlert("No se ha podido crear el chat", message: $failure)
-        .sensoryFeedback(.error, trigger: failure)
+        .sensoryFeedback(.error, trigger: failure) { _, new in new != nil }
     }
 
     @MainActor private func send() async {
         let draft = Draft(text: text, images: images)
         guard !draft.isEmpty, !sending else { return }
         sending = true
+        // El compositor se vacía al enviar para poder seguir escribiendo; si falla, vuelve lo enviado.
+        text = ""
+        images = []
         defer { sending = false }
         do {
             try await store.startChat(cwd: cwd, draft: draft, in: .projects)
-            text = ""
-            images = []
         } catch {
-            failure = error.localizedDescription
+            text = text.isEmpty ? draft.text : draft.text + "\n" + text
+            images = draft.images + images
+            if !error.isCancellation { failure = error.localizedDescription }
         }
     }
 }
@@ -924,13 +953,13 @@ struct NewSessionView: View {
         error = nil
         defer { creating = false }
         do {
-            let id = try await store.api.newSession(cwd: folder)
+            // En Herdr se abre un terminal ya con la carpeta: crear un agente RPC y luego reabrirlo en Herdr lo arrancaba dos veces.
             let n = (folder as NSString).lastPathComponent
+            try await store.startChat(cwd: folder, draft: nil, title: n.isEmpty ? folder : n, in: .projects)
             dismiss()
-            store.open(.session(id: id, title: n.isEmpty ? folder : n, draft: nil), in: .projects)
             Task { await store.refreshSessions() }
         } catch {
-            self.error = error.localizedDescription
+            if !error.isCancellation { self.error = error.localizedDescription }
         }
     }
 }

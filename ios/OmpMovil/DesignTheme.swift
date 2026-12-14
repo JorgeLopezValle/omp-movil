@@ -73,6 +73,10 @@ struct SparkMark: View {
     var size: CGFloat = 18
     var working = false
     @State private var turn = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Con «Reducir movimiento» la chispa se queda quieta aunque el agente trabaje.
+    private var spinning: Bool { working && !reduceMotion }
 
     var body: some View {
         Image("spark")
@@ -80,9 +84,9 @@ struct SparkMark: View {
             .scaledToFit()
             .frame(width: size, height: size)
             .rotationEffect(.degrees(turn ? 360 : 0))
-            .animation(working ? .linear(duration: 2.4).repeatForever(autoreverses: false) : .default, value: turn)
-            .onAppear { turn = working }
-            .onChange(of: working) { turn = working }
+            .animation(spinning ? .linear(duration: 2.4).repeatForever(autoreverses: false) : .default, value: turn)
+            .onAppear { turn = spinning }
+            .onChange(of: spinning) { turn = spinning }
             .accessibilityHidden(true)
     }
 }

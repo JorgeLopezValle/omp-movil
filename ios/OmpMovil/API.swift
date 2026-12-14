@@ -2,7 +2,16 @@ import Foundation
 
 struct APIError: LocalizedError {
     let message: String
+    /// Código HTTP si el error vino de la pasarela.
+    var status: Int? = nil
     var errorDescription: String? { message }
+}
+
+extension Error {
+    /// La tarea se canceló (a propósito, p. ej. al pasar a segundo plano): no es un fallo que mostrar.
+    var isCancellation: Bool {
+        self is CancellationError || (self as? URLError)?.code == .cancelled
+    }
 }
 
 struct SessionInfo: Decodable, Identifiable, Hashable {
@@ -116,7 +125,7 @@ struct API {
         let (data, resp) = try await URLSession.shared.data(for: request(path, method: method, body: body, timeout: timeout, query: query))
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
-            throw APIError(message: JSON.parse(data)?["error"]?.stringValue ?? "HTTP \(code)")
+            throw APIError(message: JSON.parse(data)?["error"]?.stringValue ?? "HTTP \(code)", status: code)
         }
         return data
     }
@@ -131,7 +140,7 @@ struct API {
     /// Abre la conversación en un terminal de Herdr (o devuelve el que ya la tiene).
     func openSession(_ id: String) async throws -> LiveHost {
         struct R: Decodable { let host: LiveHost }
-        return try JSONDecoder().decode(R.self, from: try await send("api/sessions/\(id)/open", method: "POST", body: [:], timeout: 45)).host
+        return try JSONDecoder().decode(R.self, from: try await send("api/sessions/\(id)/open", method: "POST", body: [:], timeout: 90)).host
     }
 
     func newSession(cwd: String) async throws -> String {
@@ -165,8 +174,14 @@ struct API {
             let task = Task {
                 do {
                     let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-                    guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-                        throw APIError(message: "No se pudo abrir la conversación")
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    guard code == 200 else {
+                        var body = Data()
+                        for try await b in bytes {
+                            body.append(b)
+                            if body.count >= 16_384 { break }
+                        }
+                        throw APIError(message: JSON.parse(body)?["error"]?.stringValue ?? "HTTP \(code)", status: code)
                     }
                     for try await line in bytes.lines where line.hasPrefix("data: ") {
                         if let f = JSON.parse(Data(line.dropFirst(6).utf8)) { cont.yield(f) }
@@ -198,7 +213,7 @@ struct API {
         if let model { body["model"] = .string(model) }
         if let thinking { body["thinking"] = .string(thinking) }
         struct R: Decodable { let host: LiveHost }
-        return try JSONDecoder().decode(R.self, from: try await send("api/live/\(machine)/spawn", method: "POST", body: .object(body), timeout: 40)).host
+        return try JSONDecoder().decode(R.self, from: try await send("api/live/\(machine)/spawn", method: "POST", body: .object(body), timeout: 90)).host
     }
 
     func closeLive(_ h: LiveHost) async throws {

@@ -9,6 +9,9 @@ struct ClaudeTabBar: View {
     @State private var keyboard = false
     @State private var dragging = false
 
+    /// Margen lateral de los iconos; el arrastre se mide sobre la barra con este margen incluido.
+    private let inset: CGFloat = 40
+
     var body: some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases, id: \.self) { tab in
@@ -18,15 +21,21 @@ struct ClaudeTabBar: View {
         .padding(.vertical, 6)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max($0, 1) }
         // Sin contenedor: solo los iconos flotan y la elegida lleva su propia cápsula, como en la app oficial.
-        .padding(.horizontal, 40)
+        .padding(.horizontal, inset)
         .padding(.bottom, 2)
         .simultaneousGesture(swipe)
         .sensoryFeedback(.selection, trigger: store.tab)
+        .sensoryFeedback(.impact(weight: .medium), trigger: store.peek) { $1 != nil }
+        // La cápsula también se desliza cuando la pestaña cambia desde el cajón, el menú o un enlace.
+        .animation(.spring(duration: 0.3, bounce: 0.15), value: store.tab)
         .opacity(keyboard ? 0 : 1)
         .frame(height: keyboard ? 0 : nil)
         .clipped()
         .animation(.snappy(duration: 0.25), value: keyboard)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
+        // El teclado de una hoja o de la búsqueda del cajón no es el de la pantalla de detrás: esa barra se queda.
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboard = store.sheet == nil && !store.drawerOpen
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
     }
 
@@ -72,7 +81,7 @@ struct ClaudeTabBar: View {
     /// Tocar la pestaña ya elegida vuelve a su pantalla principal, como en iOS.
     private func select(_ tab: AppTab) {
         withAnimation(.spring(duration: 0.3, bounce: 0.15)) {
-            if store.tab == tab { store.paths[tab] = [] }
+            if store.tab == tab { store.retap(tab) }
             store.tab = tab
         }
     }
@@ -82,7 +91,7 @@ struct ClaudeTabBar: View {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
                 if !dragging { withAnimation(.spring(duration: 0.25, bounce: 0.3)) { dragging = true } }
-                let index = Int((value.location.x / width) * CGFloat(AppTab.allCases.count))
+                let index = Int(((value.location.x - inset) / width) * CGFloat(AppTab.allCases.count))
                 let tab = AppTab.allCases[min(max(index, 0), AppTab.allCases.count - 1)]
                 if tab != store.tab {
                     withAnimation(.spring(duration: 0.3, bounce: 0.15)) { store.tab = tab }
@@ -98,6 +107,8 @@ struct ClaudeTabBar: View {
 struct TabPeek: View {
     @Environment(AppStore.self) private var store
     let tab: AppTab
+    /// Entrada animada propia: una transición dentro de la vista que inserta el overlay no se aplica.
+    @State private var shown = false
 
     private struct Recent: Identifiable {
         let id: String
@@ -131,7 +142,7 @@ struct TabPeek: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black.opacity(0.2)
+            Color.black.opacity(shown ? 0.2 : 0)
                 .ignoresSafeArea()
                 .onTapGesture { close() }
                 .accessibilityLabel("Cerrar")
@@ -169,8 +180,10 @@ struct TabPeek: View {
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
             .padding(.horizontal, 24)
             .padding(.bottom, 8)
-            .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
+            .scaleEffect(shown ? 1 : 0.9, anchor: .bottom)
+            .opacity(shown ? 1 : 0)
         }
+        .onAppear { withAnimation(.spring(duration: 0.35, bounce: 0.2)) { shown = true } }
     }
 
     private func row(_ title: String, icon: CI?, id: String, action: @escaping () -> Void) -> some View {

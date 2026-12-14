@@ -34,6 +34,17 @@ enum Route: Hashable {
     case live(LiveHost, draft: Draft?)
     case project(String)
     case artifact(Artifact)
+
+    /// Misma pantalla aunque cambie el título o el borrador: sirve para no apilar dos veces lo mismo.
+    func sameTarget(_ other: Route) -> Bool {
+        switch (self, other) {
+        case (.session(let a, _, _), .session(let b, _, _)): a == b
+        case (.live(let a, _), .live(let b, _)): a.id == b.id
+        case (.project(let a), .project(let b)): a == b
+        case (.artifact(let a), .artifact(let b)): a.id == b.id
+        default: false
+        }
+    }
 }
 
 /// Proyecto = conversaciones del servidor agrupadas por carpeta de trabajo.
@@ -64,6 +75,12 @@ enum AppSheet: Identifiable {
     }
 }
 
+/// Aviso modal de algo que el usuario ha pedido y ha fallado (cerrar una sesión, abrir un enlace).
+struct Notice {
+    let title: String
+    let message: String
+}
+
 @MainActor @Observable
 final class AppStore {
     let api: API
@@ -75,35 +92,40 @@ final class AppStore {
     /// Cajón lateral de chats abierto: la pantalla principal queda desplazada a la derecha.
     var drawerOpen = false
 
-    var sessions: [SessionInfo] = []
+    /// Aviso modal pendiente; `MainView` lo muestra.
+    var notice: Notice?
+    /// Sube cuando una sesión de Code arranca con el borrador del compositor, que entonces se vacía.
+    var draftSent = 0
+    /// Sube al tocar la pestaña activa estando ya en su raíz: la lista vuelve arriba.
+    private(set) var topTicks: [AppTab: Int] = [:]
+
+    private(set) var sessions: [SessionInfo] = []
+    /// Chats agrupados por carpeta y sesiones vivas de todas las máquinas: se recalculan al cambiar su origen.
+    private(set) var projects: [Project] = []
+    private(set) var liveHosts: [LiveHost] = []
     var sessionsError: String?
     var sessionsLoaded = false
     /// Máquina donde la pasarela abre conversaciones en Herdr; nil = se abren por RPC en el servidor.
     var herdr: String?
-    var machines: [Machine] = []
+    private(set) var machines: [Machine] = []
     var liveError: String?
     var liveLoaded = false
     var artifacts: [Artifact] = []
     var artifactsError: String?
     var artifactsLoaded = false
-    /// Claves fijadas en Code: `session:<id>` o `live:<máquina>/<instanceId>`.
+    /// Claves fijadas en Code: `session:<id>`.
     private(set) var pinned: [String] = UserDefaults.standard.stringArray(forKey: "pinned") ?? []
+
+    /// Fallos de sondeo seguidos: el aviso de conexión no sale hasta el segundo, salvo si aún no hay datos.
+    private var sessionFailures = 0
+    private var liveFailures = 0
+    private var linkTask: Task<Void, Never>?
 
     init(api: API) {
         self.api = api
     }
 
     // MARK: datos derivados
-
-    var projects: [Project] {
-        Dictionary(grouping: sessions.filter { !($0.cwd ?? "").isEmpty }) { $0.cwd ?? "" }
-            .map { Project(cwd: $0.key, sessions: $0.value.sorted { $0.updated > $1.updated }) }
-            .sorted { $0.updated > $1.updated }
-    }
-
-    var liveHosts: [LiveHost] {
-        machines.flatMap(\.hosts).sorted { $0.startedAt > $1.startedAt }
-    }
 
     func isPinned(_ key: String) -> Bool { pinned.contains(key) }
 
@@ -114,52 +136,71 @@ final class AppStore {
 
     // MARK: carga
 
+    /// Las peticiones se cancelan al pasar la app a segundo plano o `.inactive`: no son un fallo de conexión.
+    /// Solo se asigna lo que cambia: cada escritura reevalúa las cuatro pestañas, que siguen montadas.
     func refreshSessions() async {
         do {
             let r = try await api.sessions()
-            sessions = r.sessions
-            herdr = r.herdr
-            sessionsError = nil
+            if sessions != r.sessions {
+                sessions = r.sessions
+                projects = Dictionary(grouping: r.sessions.filter { !($0.cwd ?? "").isEmpty }) { $0.cwd ?? "" }
+                    .map { Project(cwd: $0.key, sessions: $0.value.sorted { $0.updated > $1.updated }) }
+                    .sorted { $0.updated > $1.updated }
+            }
+            if herdr != r.herdr { herdr = r.herdr }
+            sessionFailures = 0
+            if sessionsError != nil { sessionsError = nil }
         } catch {
-            sessionsError = error.localizedDescription
+            if error.isCancellation { return }
+            sessionFailures += 1
+            if sessionFailures >= 2 || sessions.isEmpty { sessionsError = error.localizedDescription }
         }
-        sessionsLoaded = true
+        if !sessionsLoaded { sessionsLoaded = true }
     }
 
     func refreshLive() async {
         do {
-            machines = try await api.live()
-            liveError = nil
+            let r = try await api.live()
+            if machines != r {
+                machines = r
+                liveHosts = r.flatMap(\.hosts).sorted { $0.startedAt > $1.startedAt }
+            }
+            liveFailures = 0
+            if liveError != nil { liveError = nil }
         } catch {
-            liveError = error.localizedDescription
+            if error.isCancellation { return }
+            liveFailures += 1
+            if liveFailures >= 2 || machines.isEmpty { liveError = error.localizedDescription }
         }
-        liveLoaded = true
+        if !liveLoaded { liveLoaded = true }
     }
 
     func refreshArtifacts() async {
         do {
-            artifacts = try await api.artifacts()
-            artifactsError = nil
+            let r = try await api.artifacts()
+            if artifacts != r { artifacts = r }
+            if artifactsError != nil { artifactsError = nil }
         } catch {
+            if error.isCancellation { return }
             artifactsError = error.localizedDescription
         }
-        artifactsLoaded = true
+        if !artifactsLoaded { artifactsLoaded = true }
     }
 
-    func refreshAll() async {
-        async let a: Void = refreshSessions()
-        async let b: Void = refreshLive()
-        async let c: Void = refreshArtifacts()
-        _ = await (a, b, c)
-    }
-
-    /// Conversaciones y sesiones vivas cada 2 s mientras la app está en primer plano.
+    /// Conversaciones y sesiones vivas cada 2 s mientras la app está en primer plano. Cada lista tiene su
+    /// propio bucle: un `/api/live` lento (ssh a otra máquina) no retrasa los chats. El periodo es fijo.
     func poll() async {
+        async let a: Void = pollLoop { await self.refreshSessions() }
+        async let b: Void = pollLoop { await self.refreshLive() }
+        _ = await (a, b)
+    }
+
+    private func pollLoop(_ refresh: @MainActor () async -> Void) async {
+        let clock = ContinuousClock()
         while !Task.isCancelled {
-            async let a: Void = refreshSessions()
-            async let b: Void = refreshLive()
-            _ = await (a, b)
-            try? await Task.sleep(for: .seconds(2))
+            let next = clock.now + .seconds(2)
+            await refresh()
+            try? await Task.sleep(until: next, clock: clock)
         }
     }
 
@@ -169,16 +210,18 @@ final class AppStore {
 
     func openDrawer() {
         peek = nil
+        // Con el teclado de Inicio o Proyecto subido, el campo oculto conservaría el foco y taparía el cajón.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         drawerOpen = true
     }
 
-    /// Abre `route` en la pestaña indicada (o la actual) encima de lo que hubiera.
+    /// Abre `route` en la pestaña indicada (o la actual) encima de lo que hubiera, salvo que ya sea lo último.
     func open(_ route: Route, in t: AppTab? = nil) {
         let target = t ?? tab
         peek = nil
         drawerOpen = false
         tab = target
-        paths[target] = path(target) + [route]
+        if path(target).last?.sameTarget(route) != true { paths[target] = path(target) + [route] }
     }
 
     /// Deja la pestaña en su pantalla principal y la muestra.
@@ -189,34 +232,55 @@ final class AppStore {
         tab = t
     }
 
-    /// Crea una conversación y la abre con el borrador, que la propia pantalla envía:
+    /// Tocar la pestaña ya elegida: vuelve a su raíz y, si ya estaba en ella, sube la lista.
+    func retap(_ t: AppTab) {
+        if path(t).isEmpty { topTicks[t, default: 0] += 1 } else { paths[t] = [] }
+    }
+
+    /// Crea una conversación y la abre, con el borrador si lo hay (la propia pantalla lo envía):
     /// en un terminal de Herdr si la pasarela puede, si no por RPC en el servidor.
-    func startChat(cwd: String = chatFolder, draft: Draft, in t: AppTab = .chat) async throws {
+    func startChat(cwd: String = chatFolder, draft: Draft?, title: String? = nil, in t: AppTab = .chat) async throws {
         if let herdr {
             open(.live(try await api.spawn(machine: herdr, cwd: cwd, model: nil, thinking: nil), draft: draft), in: t)
         } else {
-            open(.session(id: try await api.newSession(cwd: cwd), title: draft.title, draft: draft), in: t)
+            open(.session(id: try await api.newSession(cwd: cwd), title: draft?.title ?? title ?? "Nueva conversación", draft: draft), in: t)
         }
     }
 
     /// Enlaces `ompmovil://live/<máquina>/<instanceId>` y `ompmovil://session/<id>`.
     func handle(_ url: URL) {
         let parts = url.pathComponents.filter { $0 != "/" }
+        peek = nil
+        drawerOpen = false
+        sheet = nil
+        linkTask?.cancel()
+        linkTask = nil
         if url.host == "live", parts.count == 2 {
-            paths[.code] = []
+            let machine = parts[0]
+            func find() -> LiveHost? { liveHosts.first { $0.machine == machine && $0.instanceId == parts[1] } }
+            if let h = find() {
+                show(.live(h, draft: nil), in: .code)
+                return
+            }
             tab = .code
-            Task {
+            linkTask = Task {
                 await refreshLive()
-                if let h = liveHosts.first(where: { $0.machine == parts[0] && $0.instanceId == parts[1] }) {
-                    paths[.code] = [.live(h, draft: nil)]
+                if Task.isCancelled { return }
+                if let h = find() {
+                    show(.live(h, draft: nil), in: .code)
                 } else {
-                    liveError = "La sesión ya no está abierta en \(parts[0])."
+                    notice = Notice(title: "No se ha podido abrir el enlace", message: "La sesión ya no está abierta en \(machine).")
                 }
             }
         } else if url.host == "session", parts.count == 1 {
             let title = sessions.first { $0.id == parts[0] }?.displayTitle ?? "Conversación"
-            paths[.chat] = [.session(id: parts[0], title: title, draft: nil)]
-            tab = .chat
+            show(.session(id: parts[0], title: title, draft: nil), in: .chat)
         }
+    }
+
+    /// Deja `route` como única pantalla de la pestaña; si ya es la visible, no la cierra para volver a abrirla.
+    private func show(_ route: Route, in t: AppTab) {
+        tab = t
+        if path(t).last?.sameTarget(route) != true { paths[t] = [route] }
     }
 }

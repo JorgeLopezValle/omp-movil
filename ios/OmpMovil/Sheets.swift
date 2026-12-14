@@ -5,6 +5,8 @@ struct ModelPicker: View {
     @State private var all: [ModelInfo] = []
     @State private var query = ""
     @State private var loading = true
+    /// Clave del modelo que se está aplicando: la hoja se cierra cuando el servidor ya ha respondido.
+    @State private var selecting: String?
     @Environment(\.dismiss) private var dismiss
 
     private var groups: [String: [ModelInfo]] {
@@ -12,7 +14,14 @@ struct ModelPicker: View {
         return Dictionary(grouping: hits, by: \.provider)
     }
 
+    private func load() async {
+        loading = true
+        all = await model.models()
+        loading = false
+    }
+
     var body: some View {
+        let grouped = groups
         NavigationStack {
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
@@ -58,18 +67,29 @@ struct ModelPicker: View {
                         }
                     } description: {
                         Text("No hay modelos disponibles o no se ha podido obtener la lista.")
+                    } actions: {
+                        Button { Task { await load() } } label: {
+                            Text("Reintentar")
+                                .font(.claude(.body).weight(.semibold))
+                                .padding(.horizontal, 24)
+                                .frame(minHeight: 48)
+                                .glassEffect(.regular.interactive(), in: .capsule)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("model-retry")
                     }
                     .foregroundStyle(Color.omp.texto2)
                     .accessibilityIdentifier("model-unavailable")
-                } else if groups.isEmpty {
+                } else if grouped.isEmpty {
                     ContentUnavailableView.search(text: query)
                         .foregroundStyle(Color.omp.texto2)
                         .accessibilityIdentifier("model-no-results")
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(groups.keys.sorted(), id: \.self) { provider in
-                                modelGroup(provider, models: groups[provider] ?? [])
+                            ForEach(grouped.keys.sorted(), id: \.self) { provider in
+                                modelGroup(provider, models: grouped[provider] ?? [])
                             }
                         }
                         .padding(.horizontal, 16)
@@ -90,10 +110,8 @@ struct ModelPicker: View {
                     .accessibilityIdentifier("model-done")
                 }
             }
-            .task {
-                all = await model.models()
-                loading = false
-            }
+            .task { await load() }
+            .sensoryFeedback(.selection, trigger: selecting)
         }
         .tint(Color.omp.texto)
         .ompSheet()
@@ -109,14 +127,20 @@ struct ModelPicker: View {
                 .padding(.bottom, 6)
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
-                ForEach(Array(models.enumerated()), id: \.offset) { index, item in
+                ForEach(Array(models.enumerated()), id: \.element.id) { index, item in
                     let selected = item.id == model.model.id && item.provider == model.model.provider
+                    let key = "\(item.provider)/\(item.id)"
                     if index > 0 {
                         Rectangle().fill(Color.omp.separador).frame(height: 0.5).padding(.leading, 16)
                     }
                     Button {
-                        Task { await model.setModel(item) }
-                        dismiss()
+                        guard selecting == nil else { return }
+                        selecting = key
+                        // Si falla, el aviso sale con la hoja aún presente: se espera antes de cerrarla.
+                        Task {
+                            await model.setModel(item)
+                            dismiss()
+                        }
                     } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -129,7 +153,9 @@ struct ModelPicker: View {
                                     .lineLimit(1)
                             }
                             Spacer(minLength: 0)
-                            if selected {
+                            if selecting == key {
+                                ProgressView().tint(Color.omp.texto2)
+                            } else if selected {
                                 CIcon(.check, size: 18, weight: .semibold)
                                     .foregroundStyle(Color.omp.texto)
                                     .accessibilityHidden(true)
@@ -158,8 +184,9 @@ struct AskQuestion: Identifiable {
     let multi: Bool
     let recommended: Int?
 
-    init(_ j: JSON) {
-        id = j["id"]?.stringValue ?? ""
+    /// `index` da un id de reserva a las preguntas sin id, que si no compartirían respuesta y foco.
+    init(_ j: JSON, index: Int) {
+        id = j["id"]?.stringValue ?? "pregunta-\(index)"
         question = j["question"]?.stringValue ?? ""
         header = j["header"]?.stringValue
         options = (j["options"]?.arrayValue ?? []).map { (label: $0["label"]?.stringValue ?? "", detail: $0["description"]?.stringValue) }
@@ -176,10 +203,19 @@ struct DialogSheet: View {
     @State private var picked: [String: Set<String>] = [:]
     @State private var custom: [String: String] = [:]
     @State private var initialized = false
+    @State private var tapped = 0
+    @State private var toggles = 0
     @FocusState private var focusedQuestion: String?
+    @FocusState private var inputFocused: Bool
+    private let questions: [AskQuestion]
+
+    init(req: JSON, model: ChatModel) {
+        self.req = req
+        self.model = model
+        questions = (req["questions"]?.arrayValue ?? []).enumerated().map { AskQuestion($1, index: $0) }
+    }
 
     private var method: String { req["method"]?.stringValue ?? "" }
-    private var questions: [AskQuestion] { (req["questions"]?.arrayValue ?? []).map(AskQuestion.init) }
     private var canSubmit: Bool { method != "ask" || questions.allSatisfy(answered) }
     private var navigationTitle: String {
         switch method {
@@ -249,9 +285,17 @@ struct DialogSheet: View {
         }
         .tint(Color.omp.texto)
         .ompSheet(glass: method == "select" || method == "confirm")
-        .presentationDetents(method == "select" || method == "confirm" ? [.medium] : [.large])
-        .interactiveDismissDisabled()
+        .presentationDetents(method == "select" || method == "confirm" ? [.medium, .large] : [.large])
+        // Select y confirm se cancelan deslizando; en los que piden texto un gesto sin querer perdería lo escrito.
+        .interactiveDismissDisabled(!(method == "select" || method == "confirm"))
         .onAppear(perform: prefill)
+        .task {
+            guard method == "input" || method == "editor" else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            inputFocused = true
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: tapped)
+        .sensoryFeedback(.selection, trigger: toggles)
     }
 
     @ViewBuilder private var content: some View {
@@ -306,7 +350,10 @@ struct DialogSheet: View {
                     if index > 0 {
                         Rectangle().fill(Color.omp.separador).frame(height: 0.5).padding(.leading, 16)
                     }
-                    Button { Task { await model.respond(["value": .string(option)]) } } label: {
+                    Button {
+                        tapped += 1
+                        Task { await model.respond(["value": .string(option)]) }
+                    } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(option)
                                 .font(.claudeMono(.body))
@@ -348,6 +395,7 @@ struct DialogSheet: View {
                             .accessibilityHidden(true)
                     }
                     TextEditor(text: $text)
+                        .focused($inputFocused)
                         .scrollContentBackground(.hidden)
                         .frame(minHeight: 220)
                         .accessibilityLabel(req["title"]?.stringValue ?? "Texto")
@@ -356,7 +404,7 @@ struct DialogSheet: View {
                 .font(.claudeMono(.subheadline))
                 .padding(12)
                 .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                Text("\(text.components(separatedBy: .newlines).count) líneas · \(text.count) caracteres")
+                Text("\(text.utf8.reduce(1) { $0 + ($1 == 10 ? 1 : 0) }) líneas · \(text.count) caracteres")
                     .font(.claudeMono(.caption))
                     .foregroundStyle(Color.omp.texto3)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -364,6 +412,7 @@ struct DialogSheet: View {
             } else {
                 TextField(req["placeholder"]?.stringValue ?? "", text: $text, axis: .vertical)
                     .lineLimit(1...6)
+                    .focused($inputFocused)
                     .padding(16)
                     .background(Color.omp.elevada, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .accessibilityLabel(req["title"]?.stringValue ?? "Respuesta")
@@ -425,6 +474,12 @@ struct DialogSheet: View {
                 TextField("Otra respuesta", text: customBinding(question), axis: .vertical)
                     .lineLimit(1...6)
                     .focused($focusedQuestion, equals: question.id)
+                    .submitLabel(.next)
+                    .onSubmit {
+                        if let at = questions.firstIndex(where: { $0.id == question.id }), at + 1 < questions.count {
+                            focusedQuestion = questions[at + 1].id
+                        }
+                    }
                     .accessibilityLabel("Otra respuesta: \(question.question)")
                     .accessibilityIdentifier("ask-custom-\(question.id)")
             }
@@ -486,22 +541,30 @@ struct DialogSheet: View {
         if ["ask", "input", "editor", "confirm"].contains(method) {
             Group {
                 if method == "confirm" {
-                    HStack(spacing: 10) {
-                        Button { Task { await model.respond(["confirmed": false]) } } label: {
-                            Text("No")
-                                .font(.claude(size: 17, weight: .semibold))
-                                .frame(maxWidth: .infinity, minHeight: 52)
-                                .foregroundStyle(Color.omp.texto)
-                                .glassEffect(.ompButton, in: .capsule)
-                                .contentShape(Capsule())
+                    GlassEffectContainer(spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button {
+                                tapped += 1
+                                Task { await model.respond(["confirmed": false]) }
+                            } label: {
+                                Text("No")
+                                    .font(.claude(size: 17, weight: .semibold))
+                                    .frame(maxWidth: .infinity, minHeight: 52)
+                                    .foregroundStyle(Color.omp.texto)
+                                    .glassEffect(.ompButton, in: .capsule)
+                                    .contentShape(Capsule())
+                            }
+                            .accessibilityIdentifier("dialog-confirm-no")
+                            Button {
+                                tapped += 1
+                                Task { await model.respond(["confirmed": true]) }
+                            } label: {
+                                primaryLabel("Sí")
+                            }
+                            .accessibilityIdentifier("dialog-confirm-yes")
                         }
-                        .accessibilityIdentifier("dialog-confirm-no")
-                        Button { Task { await model.respond(["confirmed": true]) } } label: {
-                            primaryLabel("Sí")
-                        }
-                        .accessibilityIdentifier("dialog-confirm-yes")
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 } else {
                     Button { submit() } label: {
                         primaryLabel(method == "ask" ? "Enviar respuestas" : "Enviar")
@@ -554,6 +617,7 @@ struct DialogSheet: View {
     }
 
     private func toggle(_ question: AskQuestion, _ label: String) {
+        toggles += 1
         var set = picked[question.id, default: []]
         if question.multi {
             if set.contains(label) { set.remove(label) } else { set.insert(label) }
@@ -566,6 +630,7 @@ struct DialogSheet: View {
 
     private func submit() {
         guard canSubmit else { return }
+        tapped += 1
         if method != "ask" {
             Task { await model.respond(["value": .string(text)]) }
             return

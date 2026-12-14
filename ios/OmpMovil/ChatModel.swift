@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-struct Block {
+struct Block: Equatable {
     enum Kind { case text, thinking, tool, image }
     var kind: Kind
     var text = ""          // texto, razonamiento, JSON parcial de la herramienta o base64 de la imagen
@@ -11,15 +11,20 @@ struct Block {
     var intent: String?
 }
 
-struct Msg: Identifiable {
+struct Msg: Identifiable, Equatable {
     let id: String         // rol-timestamp: igual en el historial y en los eventos en vivo
     let ts: Double
     var role: String
     var blocks: [Block]
     var error: String?
+
+    /// Respuesta sin nada que pintar todavía (p. ej. `text_start` recién llegado).
+    var isBlank: Bool {
+        role == "assistant" && error == nil && blocks.allSatisfy { ($0.kind == .text || $0.kind == .thinking) && $0.text.isEmpty }
+    }
 }
 
-struct ToolState {
+struct ToolState: Equatable {
     var output = ""
     var isError = false
     var running = false
@@ -47,17 +52,33 @@ final class ChatModel {
     private var snapshot: [JSON] = []           // entries del snapshot que aún está llegando
     private var snapshotTotal = 0
     private var reqIds: [String: JSON] = [:]    // id del diálogo -> reqId original de Collab
-    var messages: [Msg] = []
+    var messages: [Msg] = [] {
+        didSet { if !patching { display = Self.merged(messages) } }
+    }
+    /// Mensajes tal como se pintan: las respuestas seguidas del asistente van en una sola burbuja.
+    private(set) var display: [Msg] = []
+    @ObservationIgnored private var patching = false
     var tools: [String: ToolState] = [:]
     var busy = false
-    var connected = false
+    var connected = false {
+        didSet { if connected { hasConnected = true; failure = nil } }
+    }
+    private(set) var hasConnected = false   // ya hubo conexión: «Sin conexión» deja de ser «Conectando…»
+    private(set) var stateLoaded = false     // ya llegó el modelo/estado real
+    var failure: String?                     // último motivo por el que no hay conexión
     var model = ModelInfo(provider: "", id: "", name: "")
     var thinking = ""
     var queued: [String] = []
-    var dialog: JSON?
+    var dialog: JSON? {
+        didSet { if dialog == nil, !dialogQueue.isEmpty { dialog = dialogQueue.removeFirst() } }
+    }
     var notice: String?
+    var toast: String?            // aviso informativo de una extensión: no modal, se va solo
     var hiddenCount = 0
     var contextPercent: Double?   // uso de contexto 0–100 (get_state.contextUsage.percent)
+    private var dialogQueue: [JSON] = []       // diálogos que llegaron con otro abierto
+    private var retryDialog: JSON?             // diálogo cuya respuesta falló; vuelve al cerrar el aviso
+    private var toastTask: Task<Void, Never>?
     private var liveKeys: [String: String] = [:]   // messageId del stream -> Msg.id
     private var stream: Task<Void, Never>?
 
@@ -72,8 +93,7 @@ final class ChatModel {
         self.host = host
     }
 
-    /// Mensajes tal como se pintan: las respuestas seguidas del asistente van en una sola burbuja.
-    var display: [Msg] {
+    private static func merged(_ messages: [Msg]) -> [Msg] {
         var result: [Msg] = []
         for message in messages {
             if message.role == "assistant", let last = result.last,
@@ -115,15 +135,40 @@ final class ChatModel {
             return
         }
         stream = Task { [weak self] in
+            var delay = 1.0
             while !Task.isCancelled {
                 guard let self else { return }
                 do {
-                    for try await f in self.api.events(self.sessionId) { self.handle(f) }
-                } catch {}
+                    for try await f in self.api.events(self.sessionId) {
+                        delay = 1
+                        self.handle(f)
+                    }
+                } catch {
+                    if error.isCancellation { return }
+                    if !self.connectionFailed(error) { return }
+                }
                 self.connected = false
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(delay * 2, 30)
             }
         }
+    }
+
+    /// Anota por qué no hay conexión y avisa una vez por motivo. Devuelve false si reintentar no sirve
+    /// (sesión inexistente o token rechazado).
+    private func connectionFailed(_ error: Error) -> Bool {
+        connected = false
+        let message = error.localizedDescription
+        if failure != message { notice = message }
+        failure = message
+        let status = (error as? APIError)?.status
+        return status != 401 && status != 404
+    }
+
+    /// Cierra y vuelve a abrir la conexión (botón «Reintentar»).
+    func retry() {
+        stop()
+        start()
     }
 
     func stop() {
@@ -133,26 +178,38 @@ final class ChatModel {
         presence = nil
         collab?.stop()
         collab = nil
+        toastTask?.cancel()
         connected = false
     }
 
-    /// Pide el enlace de la sala y se une como invitado. Si la sala rotó (stale_generation) busca la nueva en `live()`.
+    /// Pide el enlace de la sala y se une como invitado. Si la sala rotó (stale_generation) busca la nueva en `live()`;
+    /// si el enlace falla reintenta con espera creciente.
     private func connectCollab() async {
-        guard let h = host else { return }
-        do {
-            let url = try await collabURL(h)
-            guard !Task.isCancelled else { return }
-            let c = CollabClient(link: try CollabLink.parse(url))
-            c.onFrame = { [weak self] in self?.handleCollab($0) }
-            c.onDisconnect = { [weak self] in self?.connected = false }
-            c.onFatal = { [weak self] m in
-                self?.connected = false
-                self?.notice = m
+        var delay = 1.0
+        while !Task.isCancelled, let h = host {
+            do {
+                let url = try await collabURL(h)
+                guard !Task.isCancelled else { return }
+                let c = CollabClient(link: try CollabLink.parse(url), relink: { [weak self] in
+                    guard let self, let h = self.host else { throw APIError(message: "La sesión ya no está abierta.") }
+                    return try CollabLink.parse(try await self.collabURL(h))
+                })
+                c.onFrame = { [weak self] in self?.handleCollab($0) }
+                c.onDisconnect = { [weak self] in self?.connected = false }
+                c.onFatal = { [weak self] m in
+                    self?.connected = false
+                    self?.failure = m
+                    self?.notice = m
+                }
+                collab = c
+                c.start()
+                return
+            } catch {
+                if error.isCancellation || Task.isCancelled { return }
+                if !connectionFailed(error) { return }
+                try? await Task.sleep(for: .seconds(delay))
+                delay = min(delay * 2, 30)
             }
-            collab = c
-            c.start()
-        } catch {
-            notice = error.localizedDescription
         }
     }
 
@@ -161,7 +218,7 @@ final class ChatModel {
             return try await api.link(h)
         } catch let e as APIError where e.message == "stale_generation" {
             let fresh = try await api.live().flatMap(\.hosts).first { $0.machine == h.machine && $0.instanceId == h.instanceId }
-            guard let fresh else { throw APIError(message: "La sesión ya no está abierta en \(h.machine).") }
+            guard let fresh else { throw APIError(message: "La sesión ya no está abierta en \(h.machine).", status: 404) }
             host = fresh
             return try await api.link(fresh)
         }
@@ -169,8 +226,7 @@ final class ChatModel {
 
     func reload() async {
         if isCollab {  // Recargar = volver a unirse a la sala
-            stop()
-            start()
+            retry()
             return
         }
         do {
@@ -187,12 +243,13 @@ final class ChatModel {
             tools = tl
             await refreshState()
         } catch {
-            notice = error.localizedDescription
+            if !error.isCancellation { notice = error.localizedDescription }
         }
     }
 
     func refreshState() async {
         guard let s = try? await api.rpc(sessionId, ["type": "get_state"]) else { return }
+        stateLoaded = true
         if let m = s["model"] {
             model = ModelInfo(provider: m["provider"]?.stringValue ?? "", id: m["id"]?.stringValue ?? "",
                               name: m["name"]?.stringValue ?? m["id"]?.stringValue ?? "")
@@ -222,7 +279,11 @@ final class ChatModel {
             var msgs = messages
             var tl = tools
             let id = ingest(m, into: &msgs, tools: &tl)
-            if let mid = f["messageId"]?.stringValue, let id { liveKeys[mid] = id }
+            if let mid = f["messageId"]?.stringValue, let id {
+                // el mensaje que se empezó a pintar sin ver su inicio (ver applyDelta) cede su sitio al real
+                if let old = liveKeys[mid], old != id, old.hasPrefix("live-") { msgs.removeAll { $0.id == old } }
+                liveKeys[mid] = id
+            }
             messages = msgs
             tools = tl
         case "message_update":
@@ -250,9 +311,15 @@ final class ChatModel {
             Task { await refreshState() }
         case "extension_ui_request":
             switch f["method"]?.stringValue {
-            case "select", "confirm", "input", "editor", "ask": dialog = f
-            case "cancel": if dialog?["id"] == f["targetId"] { dialog = nil }
-            case "notify": notice = f["message"]?.stringValue
+            case "select", "confirm", "input", "editor", "ask": present(f)
+            case "cancel":
+                let target = f["targetId"]
+                if retryDialog?["id"] == target { retryDialog = nil }
+                if dialog?["id"] == target { dialog = nil } else { dialogQueue.removeAll { $0["id"] == target } }
+            case "notify":
+                if let text = f["message"]?.stringValue {
+                    if f["notifyType"]?.stringValue == "error" { notice = text } else { showToast(text) }
+                }
             default: break
             }
         case "notice":
@@ -260,6 +327,28 @@ final class ChatModel {
         default:
             break
         }
+    }
+
+    /// Un diálogo nuevo no pisa al abierto: espera su turno para que omp reciba respuesta a todos.
+    private func present(_ d: JSON) {
+        if dialog == nil { dialog = d } else { dialogQueue.append(d) }
+    }
+
+    private func showToast(_ text: String) {
+        toast = text
+        toastTask?.cancel()
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { toast = nil }
+        }
+    }
+
+    /// Al cerrar el aviso vuelve el diálogo cuya respuesta no salió, para poder contestarlo otra vez.
+    func noticeDismissed() {
+        notice = nil
+        guard let d = retryDialog else { return }
+        retryDialog = nil
+        if dialog == nil { dialog = d } else { dialogQueue.insert(d, at: 0) }
     }
 
     // MARK: Collab
@@ -306,12 +395,13 @@ final class ChatModel {
                     return .object(detail)
                 })
             }
-            dialog = .object(d)
+            present(.object(d))
         case "ui-request-end":
             if let reqId = f["reqId"] {
                 let id = reqId.stringValue ?? String(reqId.intValue ?? 0)
                 reqIds[id] = nil
-                if dialog?["id"]?.stringValue == id { dialog = nil }
+                if retryDialog?["id"]?.stringValue == id { retryDialog = nil }
+                if dialog?["id"]?.stringValue == id { dialog = nil } else { dialogQueue.removeAll { $0["id"]?.stringValue == id } }
             }
         case "bye":
             connected = false
@@ -325,6 +415,7 @@ final class ChatModel {
     }
 
     private func applyCollabState(_ s: JSON) {
+        stateLoaded = true
         busy = (s["isStreaming"]?.boolValue ?? false) || (s["isCompacting"]?.boolValue ?? false)
         if let m = s["model"] {
             model = ModelInfo(provider: m["provider"]?.stringValue ?? "", id: m["id"]?.stringValue ?? "",
@@ -334,16 +425,17 @@ final class ChatModel {
         if let p = s["contextUsage"]?["percent"]?.doubleValue { contextPercent = p }
     }
 
-    /// Rehace la conversación entera con las entries del snapshot.
+    /// Rehace la conversación con las entries del snapshot; como en RPC, solo se pintan las últimas 200.
     private func rebuild() {
         var msgs: [Msg] = []
         var tl: [String: ToolState] = [:]
         for e in snapshot { ingestEntry(e, into: &msgs, tools: &tl) }
         snapshot = []
         liveKeys = [:]
+        hiddenCount = max(0, msgs.count - 200)
+        if hiddenCount > 0 { msgs.removeFirst(hiddenCount) }
         messages = msgs
         tools = tl
-        hiddenCount = 0
         connected = true
     }
 
@@ -376,6 +468,7 @@ final class ChatModel {
         var role = m["role"]?.stringValue ?? "?"
         let guestPrompt = role == "custom" && m["customType"]?.stringValue == "collab-prompt"
         if guestPrompt { role = "user" }
+        if m["display"]?.boolValue == false || role == "developer" { return nil }  // contexto oculto que omp se pasa a sí mismo
         let ts = m["timestamp"]?.doubleValue ?? Date().timeIntervalSince1970 * 1000
         if role == "toolResult" {
             if let id = m["toolCallId"]?.stringValue {
@@ -416,29 +509,58 @@ final class ChatModel {
         }
     }
 
+    /// Aplica un delta del mensaje en curso. Si nos unimos a mitad de un mensaje no vimos su `message_start`:
+    /// se pinta lo que llegue desde ahora en un mensaje provisional (`live-…`) que `message_end` sustituye por el completo.
     private func applyDelta(_ f: JSON) {
-        // shortcut: si nos conectamos a mitad de un mensaje no vemos su texto hasta message_end; bastaría con pedir get_state/get_messages
-        guard let mid = f["messageId"]?.stringValue, let key = liveKeys[mid],
-              let i = messages.lastIndex(where: { $0.id == key }),
+        guard let mid = f["messageId"]?.stringValue,
               let ev = f["assistantMessageEvent"], let ci = ev["contentIndex"]?.intValue, let type = ev["type"]?.stringValue
         else { return }
-        var m = messages[i]
-        let kind: Block.Kind = type.hasPrefix("text") ? .text : type.hasPrefix("thinking") ? .thinking : .tool
-        while m.blocks.count <= ci { m.blocks.append(Block(kind: kind)) }
+        let kind: Block.Kind
+        if type.hasPrefix("text") { kind = .text } else if type.hasPrefix("thinking") { kind = .thinking } else if type.hasPrefix("toolcall") { kind = .tool } else { return }
+        let key: String
+        if let known = liveKeys[mid] {
+            key = known
+        } else {
+            key = "live-\(mid)"
+            liveKeys[mid] = key
+            messages.append(Msg(id: key, ts: Date().timeIntervalSince1970 * 1000, role: "assistant", blocks: [], error: nil))
+        }
+        guard let i = messages.lastIndex(where: { $0.id == key }) else { return }
+        patching = true  // se muta en el sitio; `display` solo rehace su última fila
+        while messages[i].blocks.count <= ci { messages[i].blocks.append(Block(kind: messages[i].blocks.count == ci ? kind : .text)) }
         switch type {
         case "text_start", "thinking_start", "toolcall_start":
-            m.blocks[ci].kind = kind
-            m.blocks[ci].text = ""  // message_start ya puede traer el texto; los deltas lo rehacen
+            messages[i].blocks[ci].kind = kind
+            messages[i].blocks[ci].text = ""  // message_start ya puede traer el texto; los deltas lo rehacen
         case "text_delta", "thinking_delta", "toolcall_delta":
-            m.blocks[ci].text += ev["delta"]?.stringValue ?? ""
+            messages[i].blocks[ci].text += ev["delta"]?.stringValue ?? ""
         case "text_end", "thinking_end":
-            if let c = ev["content"]?.stringValue { m.blocks[ci].text = c }
+            if let c = ev["content"]?.stringValue { messages[i].blocks[ci].text = c }
         case "toolcall_end":
-            if let tc = ev["toolCall"] { m.blocks[ci] = Self.blocks(.array([tc])).first ?? m.blocks[ci] }
+            if let tc = ev["toolCall"], let b = Self.blocks(.array([tc])).first { messages[i].blocks[ci] = b }
         default:
-            return
+            break
         }
-        messages[i] = m
+        patching = false
+        patchDisplay(i)
+    }
+
+    /// Rehace solo la fila de `display` que contiene `messages[i]` si es la última; si no, la recalcula entera.
+    private func patchDisplay(_ i: Int) {
+        guard i == messages.count - 1, let last = display.last else { display = Self.merged(messages); return }
+        var start = i
+        while start > 0, messages[start].role == "assistant", messages[start - 1].role == "assistant", messages[start - 1].error == nil {
+            start -= 1
+        }
+        guard last.id == messages[start].id else { display = Self.merged(messages); return }
+        var row = messages[start]
+        if start < i {
+            for j in (start + 1)...i {
+                row.blocks.append(contentsOf: messages[j].blocks)
+                row.error = messages[j].error
+            }
+        }
+        display[display.count - 1] = row
     }
 
     private func queueTexts(_ q: JSON) -> [String] {
@@ -448,7 +570,9 @@ final class ChatModel {
     // MARK: acciones
 
     /// Envía un mensaje; si omp está trabajando lo mete como corrección (steer).
-    func send(_ text: String, images: [Data]) async {
+    /// Devuelve false si no salió, para que quien llama devuelva el texto y las fotos al compositor.
+    @discardableResult
+    func send(_ text: String, images: [Data]) async -> Bool {
         if isCollab {
             var frame: [String: JSON] = ["t": "prompt", "text": .string(text)]
             if !images.isEmpty {
@@ -456,8 +580,7 @@ final class ChatModel {
                     ["type": "image", "mimeType": "image/jpeg", "data": .string(data.base64EncodedString())]
                 })
             }
-            sendCollab(.object(frame))
-            return
+            return await sendCollab(.object(frame))
         }
         var cmd: [String: JSON] = ["type": "prompt", "message": .string(text)]
         if !images.isEmpty {
@@ -466,18 +589,23 @@ final class ChatModel {
             })
         }
         if busy { cmd["streamingBehavior"] = "steer" }
-        await run(.object(cmd))
+        return await run(.object(cmd))
     }
 
     /// Para el turno y devuelve el texto que estaba en cola para volver a editarlo.
     func abort() async -> String {
         if isCollab {
-            sendCollab(["t": "abort"])
+            await sendCollab(["t": "abort"])
             return ""
         }
-        guard let d = try? await api.rpc(sessionId, ["type": "abort_and_restore_queue"]) else { return "" }
-        queued = []
-        return queueTexts(d).joined(separator: "\n\n")
+        do {
+            let d = try await api.rpc(sessionId, ["type": "abort_and_restore_queue"])
+            queued = []
+            return queueTexts(d).joined(separator: "\n\n")
+        } catch {
+            if !error.isCancellation { notice = error.localizedDescription }
+            return ""
+        }
     }
 
     func setModel(_ m: ModelInfo) async {
@@ -510,12 +638,18 @@ final class ChatModel {
         do { try await api.command(host, text); return true } catch { notice = error.localizedDescription; return false }
     }
 
-    private func sendCollab(_ frame: JSON) {
+    @discardableResult private func sendCollab(_ frame: JSON) async -> Bool {
         guard let collab, connected else {
             notice = "Sin conexión con la sesión; espera a que vuelva."
-            return
+            return false
         }
-        collab.send(frame)
+        do {
+            try await collab.send(frame)
+            return true
+        } catch {
+            notice = error.localizedDescription
+            return false
+        }
     }
 
     func models() async -> [ModelInfo] {
@@ -530,24 +664,34 @@ final class ChatModel {
         }
     }
 
+    /// Responde al diálogo abierto. Si la respuesta no sale, el diálogo vuelve al cerrar el aviso del error.
     func respond(_ fields: [String: JSON]) async {
-        guard let id = dialog?["id"] else { return }
+        guard let pending = dialog, let id = pending["id"] else { return }
         dialog = nil
+        let sent: Bool
         if isCollab {
             // value = texto elegido (select) o escrito (editor); cancelar = sin value
             let key = id.stringValue ?? ""
-            var frame: [String: JSON] = ["t": "ui-response", "reqId": reqIds.removeValue(forKey: key) ?? id]
+            var frame: [String: JSON] = ["t": "ui-response", "reqId": reqIds[key] ?? id]
             if let v = fields["value"] { frame["value"] = v }
-            collab?.send(.object(frame))
-            return
+            sent = await sendCollab(.object(frame))
+            if sent { reqIds[key] = nil }
+        } else {
+            var body = fields
+            body["type"] = "extension_ui_response"
+            body["id"] = id
+            sent = await run(.object(body))
         }
-        var body = fields
-        body["type"] = "extension_ui_response"
-        body["id"] = id
-        await run(.object(body))
+        if !sent { retryDialog = pending }
     }
 
-    private func run(_ cmd: JSON) async {
-        do { try await api.rpc(sessionId, cmd) } catch { notice = error.localizedDescription }
+    @discardableResult private func run(_ cmd: JSON) async -> Bool {
+        do {
+            try await api.rpc(sessionId, cmd)
+            return true
+        } catch {
+            if !error.isCancellation { notice = error.localizedDescription }
+            return false
+        }
     }
 }

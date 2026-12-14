@@ -7,6 +7,10 @@ struct CodeView: View {
     @State private var query = ""
     @State private var text = ""
     @State private var images: [Data] = []
+    @State private var refreshing = false
+    /// Sesión que se va a cerrar, pendiente de confirmar.
+    @State private var closing: LiveHost?
+    @State private var closed = 0
     @FocusState private var searchFocused: Bool
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -20,50 +24,75 @@ struct CodeView: View {
         return store.liveHosts.filter { h in
             if store.isPinned(pinKey(h)) { return false }
             if q.isEmpty { return true }
-            return h.displayTitle.localizedCaseInsensitiveContains(q)
-                || h.cwd.localizedCaseInsensitiveContains(q)
-                || h.machine.localizedCaseInsensitiveContains(q)
-                || (h.model?.id.localizedCaseInsensitiveContains(q) ?? false)
+            return h.displayTitle.localizedStandardContains(q)
+                || h.cwd.localizedStandardContains(q)
+                || h.machine.localizedStandardContains(q)
+                || (h.model?.id.localizedStandardContains(q) ?? false)
         }
     }
 
-    private func pinKey(_ h: LiveHost) -> String { "live:\(h.machine)/\(h.instanceId)" }
+    /// Por conversación y no por proceso: el `instanceId` cambia cada vez que se reabre la sesión.
+    private func pinKey(_ h: LiveHost) -> String { "session:\(h.sessionId)" }
 
     private var canCreate: Bool { store.machines.contains { $0.online } }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Code")
-                    .font(.claude(size: 28, weight: .bold))
-                    .foregroundStyle(Color.omp.texto)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .accessibilityAddTraits(.isHeader)
+                HStack(spacing: 10) {
+                    Text("Code")
+                        .font(.claude(size: 28, weight: .bold))
+                        .foregroundStyle(Color.omp.texto)
+                        .accessibilityAddTraits(.isHeader)
+                    if refreshing { ProgressView().controlSize(.small).tint(.omp.acento) }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .id("top")
                 if searching { searchField }
-                if let e = store.liveError { errorBanner(e) }
+                if let e = store.liveError { errorBanner(e).transition(.opacity) }
                 devicesSection
                 pinnedSection
                 recentSection
             }
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // El aviso y las filas aparecen, desaparecen y se reordenan sin saltos.
+            .animation(.snappy, value: store.liveError != nil)
+            .animation(.snappy, value: store.liveHosts.map(\.id))
+            .animation(.snappy, value: store.pinned)
         }
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refreshLive() }
+        // Tocar otra vez la pestaña Code estando en su raíz sube la lista, como en iOS.
+        .onChange(of: store.topTicks[.code]) { withAnimation(.snappy) { proxy.scrollTo("top", anchor: .top) } }
+        }
         .ompScreen()
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaBar(edge: .top, spacing: 0) { topBar }
         .safeAreaBar(edge: .bottom, spacing: 0) {
+            // El borrador no se vacía aquí: si se cancela la hoja, se conserva. Se vacía al arrancar la sesión.
             Composer(text: $text, images: $images, placeholder: "Nueva sesión", onSend: {
-                let draft = Draft(text: text, images: images)
-                text = ""
-                images = []
-                store.sheet = .newLive(draft)
+                store.sheet = .newLive(Draft(text: text, images: images))
             })
             .codeStyle()
         }
+        .onChange(of: store.draftSent) { text = ""; images = [] }
+        .confirmationDialog("¿Cerrar la sesión?", isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
+                            titleVisibility: .visible, presenting: closing) { h in
+            Button("Cerrar", role: .destructive) { Task { await close(h) } }
+        } message: { h in
+            Text(h.busy == true ? "El agente está trabajando: se perderá lo que esté haciendo." : h.displayTitle)
+        }
         .sensoryFeedback(.selection, trigger: store.pinned.count)
+        .sensoryFeedback(.success, trigger: closed)
+    }
+
+    private func refresh() async {
+        refreshing = true
+        await store.refreshLive()
+        refreshing = false
     }
 
     // MARK: barra superior
@@ -94,7 +123,7 @@ struct CodeView: View {
                     Button("Nueva sesión") { store.sheet = .newLive(nil) }
                         .disabled(!canCreate)
                         .accessibilityIdentifier("live.new")
-                    Button("Actualizar") { Task { await store.refreshLive() } }
+                    Button("Actualizar") { Task { await refresh() } }
                     Button("Ajustes") { store.sheet = .settings }
                 } label: {
                     CIcon(.ellipsis, size: 20)
@@ -141,15 +170,27 @@ struct CodeView: View {
     }
 
     private func errorBanner(_ message: String) -> some View {
-        Text(message)
-            .font(.claude(.footnote))
-            .foregroundStyle(Color.omp.aviso)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .claudeCard(radius: 16)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .accessibilityIdentifier("live.error")
+        VStack(alignment: .leading, spacing: 8) {
+            Label(store.machines.isEmpty ? "Sin conexión con el servidor" : "Sin conexión · mostrando la última lista",
+                  systemImage: "wifi.slash")
+                .font(.claude(.footnote).weight(.semibold))
+                .foregroundStyle(Color.omp.aviso)
+            Text(message).font(.claude(.footnote)).foregroundStyle(Color.omp.texto2)
+            HStack {
+                Button { Task { await refresh() } } label: {
+                    Text(refreshing ? "Conectando…" : "Reintentar").frame(minHeight: 44)
+                }
+                .disabled(refreshing)
+                Spacer()
+                Button("Ajustes") { store.sheet = .settings }.frame(minHeight: 44)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .claudeCard(radius: 16)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .accessibilityIdentifier("live.error")
     }
 
     // MARK: Dispositivos
@@ -157,7 +198,8 @@ struct CodeView: View {
     @ViewBuilder private var devicesSection: some View {
         SectionHeader("Dispositivos").padding(.top, 28)
         if store.machines.isEmpty {
-            Text(store.liveLoaded ? "Ningún dispositivo conectado" : "Buscando dispositivos…")
+            Text(!store.liveLoaded ? "Buscando dispositivos…"
+                 : store.liveError != nil ? "No se han podido cargar los dispositivos" : "Ningún dispositivo conectado")
                 .font(.claude(size: 17))
                 .foregroundStyle(Color.omp.texto3)
                 .padding(.horizontal, 20)
@@ -177,7 +219,9 @@ struct CodeView: View {
                     .font(.claude(size: 17))
                     .foregroundStyle(Color.omp.texto)
                 if let e = m.error {
-                    Text(e).font(.claude(.footnote)).foregroundStyle(Color.omp.texto3).lineLimit(2)
+                    // De la salida de ssh solo importa la última línea.
+                    Text(e.split(whereSeparator: \.isNewline).last.map(String.init) ?? e)
+                        .font(.claude(.footnote)).foregroundStyle(Color.omp.texto3).lineLimit(2)
                 } else if !m.online {
                     Text("Sin conexión").font(.claude(.footnote)).foregroundStyle(Color.omp.texto3)
                 }
@@ -273,7 +317,7 @@ struct CodeView: View {
         .contextMenu {
             Button(pinned ? "Desfijar" : "Fijar") { withAnimation(.snappy) { store.togglePin(key) } }
             if h.closable == true {
-                Button("Cerrar", role: .destructive) { Task { await close(h) } }
+                Button("Cerrar", role: .destructive) { closing = h }
             }
         }
         .accessibilityIdentifier("live.host.\(h.machine).\(h.instanceId)")
@@ -282,10 +326,13 @@ struct CodeView: View {
     @MainActor private func close(_ host: LiveHost) async {
         do {
             try await store.api.closeLive(host)
+            closed += 1
+            await store.refreshLive()
         } catch {
-            store.liveError = error.localizedDescription
+            if !error.isCancellation {
+                store.notice = Notice(title: "No se ha podido cerrar la sesión", message: error.localizedDescription)
+            }
         }
-        await store.refreshLive()
     }
 }
 
@@ -370,6 +417,7 @@ struct NewLiveSessionView: View {
     @State private var model = ""
     @State private var thinking = ""
     @State private var starting = false
+    @State private var loadingDirs = false
     @State private var error: String?
 
     private var onlineMachines: [Machine] { store.machines.filter(\.online) }
@@ -421,7 +469,14 @@ struct NewLiveSessionView: View {
                         heading("Se enviará al empezar")
                         draftPreview(draft)
                     }
-                    if onlineMachines.count > 1 {
+                    if onlineMachines.isEmpty {
+                        heading("Máquina")
+                        Label(store.liveLoaded ? "Ninguna máquina en línea" : "Buscando máquinas…", systemImage: "wifi.slash")
+                            .font(.claude(.subheadline))
+                            .foregroundStyle(Color.omp.texto3)
+                            .padding(.horizontal, 16)
+                            .accessibilityIdentifier("live.newsheet.nomachine")
+                    } else if onlineMachines.count > 1 {
                         heading("Máquina")
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
@@ -449,12 +504,13 @@ struct NewLiveSessionView: View {
                     field {
                         HStack(spacing: 10) {
                             CIcon(.folder, size: 20).foregroundStyle(Color.omp.acento).accessibilityHidden(true)
-                            TextField("Ruta en \(machine)", text: $cwd, axis: .vertical)
+                            TextField(machine.isEmpty ? "Ruta en el servidor" : "Ruta en \(machine)", text: $cwd, axis: .vertical)
                                 .font(.claudeMono(.subheadline))
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .accessibilityLabel("Carpeta de trabajo")
                                 .accessibilityIdentifier("live.newsheet.dir")
+                            if loadingDirs { ProgressView().controlSize(.small) }
                         }
                         .padding(.vertical, 5)
                     }
@@ -541,13 +597,19 @@ struct NewLiveSessionView: View {
                         .accessibilityIdentifier("live.newsheet.cancel")
                 }
             }
-            .onAppear {
-                if machine.isEmpty { machine = onlineMachines.first?.name ?? "" }
+            // Las máquinas pueden llegar con la hoja ya abierta (arranque en frío) o caerse mientras tanto.
+            .onChange(of: onlineMachines.map(\.name), initial: true) { _, names in
+                if !names.contains(machine) { machine = names.first ?? "" }
             }
             .task(id: machine) {
-                guard !machine.isEmpty else { return }
+                guard !machine.isEmpty else { loadingDirs = false; return }
+                loadingDirs = true
                 let old = dirs
-                dirs = (try? await store.api.dirs(machine: machine)) ?? []
+                let new = (try? await store.api.dirs(machine: machine)) ?? []
+                // Si se cambió de máquina mientras tanto, la tarea nueva se ocupa del indicador y de la lista.
+                if Task.isCancelled { return }
+                loadingDirs = false
+                dirs = new
                 if cwd.isEmpty || old.contains(cwd) { cwd = dirs.first ?? "" }
             }
         }
@@ -566,11 +628,12 @@ struct NewLiveSessionView: View {
         do {
             let host = try await store.api.spawn(machine: machine, cwd: trimmedCwd,
                                                  model: m.isEmpty ? nil : m, thinking: thinking.isEmpty ? nil : thinking)
+            if draft != nil { store.draftSent += 1 }
             dismiss()
-            await store.refreshLive()
             store.open(.live(host, draft: draft), in: .code)
+            Task { await store.refreshLive() }
         } catch {
-            self.error = error.localizedDescription
+            if !error.isCancellation { self.error = error.localizedDescription }
             starting = false
         }
     }

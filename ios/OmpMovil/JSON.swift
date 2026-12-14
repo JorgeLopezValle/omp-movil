@@ -1,17 +1,19 @@
 import Foundation
 
 /// Valor JSON genérico: los frames RPC de omp son demasiado variados para Codable fijo.
-enum JSON: Codable, Hashable {
+enum JSON: Encodable, Hashable {
     case null, bool(Bool), number(Double), string(String), array([JSON]), object([String: JSON])
 
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if c.decodeNil() { self = .null }
-        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
-        else if let n = try? c.decode(Double.self) { self = .number(n) }
-        else if let s = try? c.decode(String.self) { self = .string(s) }
-        else if let a = try? c.decode([JSON].self) { self = .array(a) }
-        else { self = .object(try c.decode([String: JSON].self)) }
+    /// Convierte lo que devuelve `JSONSerialization`; los booleanos se distinguen de los números por su tipo CF.
+    private init(any o: Any) {
+        switch o {
+        case let s as String: self = .string(s)
+        case let n as NSNumber:
+            self = CFGetTypeID(n) == CFBooleanGetTypeID() ? .bool(n.boolValue) : .number(n.doubleValue)
+        case let a as [Any]: self = .array(a.map(JSON.init(any:)))
+        case let d as [String: Any]: self = .object(d.mapValues(JSON.init(any:)))
+        default: self = .null
+        }
     }
 
     func encode(to encoder: Encoder) throws {
@@ -34,7 +36,7 @@ enum JSON: Codable, Hashable {
     var stringValue: String? { if case .string(let s) = self { return s }; return nil }
     var boolValue: Bool? { if case .bool(let b) = self { return b }; return nil }
     var doubleValue: Double? { if case .number(let n) = self { return n }; return nil }
-    var intValue: Int? { doubleValue.map { Int($0) } }
+    var intValue: Int? { doubleValue.flatMap { Int(exactly: $0.rounded(.towardZero)) } }
     var arrayValue: [JSON]? { if case .array(let a) = self { return a }; return nil }
 
     var pretty: String {
@@ -43,7 +45,9 @@ enum JSON: Codable, Hashable {
         return (try? String(data: enc.encode(self), encoding: .utf8)) ?? ""
     }
 
-    static func parse(_ data: Data) -> JSON? { try? JSONDecoder().decode(JSON.self, from: data) }
+    static func parse(_ data: Data) -> JSON? {
+        (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)).map(JSON.init(any:))
+    }
 }
 
 extension JSON: ExpressibleByStringLiteral, ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral,

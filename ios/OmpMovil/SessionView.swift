@@ -11,6 +11,8 @@ struct ChatScreen: View {
     @State private var showModels = false
     @State private var closing = false
     @State private var draftSent = false  // el borrador inicial se manda una sola vez, aunque la vista reaparezca
+    @State private var aborting = false
+    @State private var sendCount = 0
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
@@ -37,49 +39,26 @@ struct ChatScreen: View {
     }
 
     private var subtitle: String {
-        if !model.connected { return "Sin conexión" }
-        return model.model.name.isEmpty ? "Default" : model.model.name
+        if !model.connected { return model.hasConnected || model.failure != nil ? "Sin conexión" : "Conectando…" }
+        if model.model.name.isEmpty { return model.stateLoaded ? "Default" : "Conectando…" }
+        return model.model.name
+    }
+
+    /// La conversación sigue abierta en alguna pila (p. ej. con un artefacto encima): no hay que cortar la conexión.
+    private var stillOpen: Bool {
+        store.paths.values.contains { path in
+            path.contains { route in
+                switch route {
+                case .session(let id, _, _): id == model.sessionId
+                case .live(let host, _): host.sessionId == model.sessionId
+                default: false
+                }
+            }
+        }
     }
 
     var body: some View {
-        let items = model.display
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    if model.hiddenCount > 0 {
-                        Label("\(model.hiddenCount) mensajes anteriores no se muestran", systemImage: "arrow.up")
-                            .font(.claude(size: 13))
-                            .foregroundStyle(Color.omp.texto2)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(Color.omp.superficie, in: Capsule())
-                            .frame(maxWidth: .infinity)
-                    }
-                    ForEach(Array(items.enumerated()), id: \.element.id) { index, m in
-                        row(m, index: index, isLast: index == items.count - 1)
-                    }
-                    if model.busy {
-                        SparkMark(size: 22, working: true)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("Trabajando")
-                            .accessibilityIdentifier("chat-working")
-                    } else if items.last?.role == "assistant" {
-                        Text("Claude es una IA y puede cometer errores.")
-                            .font(.claude(size: 13))
-                            .foregroundStyle(Color.omp.texto3)
-                            .accessibilityIdentifier("chat-disclaimer")
-                    }
-                    Color.clear.frame(height: 1).id("fondo")
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-            }
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .onAppear { settle(proxy) }
-            .onChange(of: model.messages.count) { settle(proxy) }
-            .onChange(of: model.messages.last?.blocks.last?.text.count) { proxy.scrollTo("fondo", anchor: .bottom) }
-        }
+        MessagesList(model: model)
         .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -105,51 +84,44 @@ struct ChatScreen: View {
             }
         }
         .ompScreen()
-        .sheet(isPresented: $showModels) { ModelPicker(model: model).ompSheet() }
-        .sheet(item: Binding(get: { model.dialog.map(UIRequest.init) }, set: { if $0 == nil { model.dialog = nil } })) {
-            DialogSheet(req: $0.json, model: model).ompSheet()
+        .sheet(isPresented: $showModels) { ModelPicker(model: model) }
+        .sheet(item: Binding(get: { model.dialog.map(UIRequest.init) }, set: {
+            // cerrar deslizando también contesta: omp no se queda esperando
+            if $0 == nil { Task { await model.respond(["cancelled": true]) } }
+        })) {
+            DialogSheet(req: $0.json, model: model)
         }
-        .alert("omp", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+        .alert("omp", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.noticeDismissed() } })) {
             Button("OK") {}
         } message: {
             Text(model.notice ?? "")
         }
         .task { if !store.artifactsLoaded { await store.refreshArtifacts() } }
         .onAppear { if !closing { model.start() } }
-        .onDisappear { model.stop(); Speaker.shared.stop() }
-        .onChange(of: phase) {
-            if phase == .active && !closing { model.stop(); model.start() } // iOS corta el SSE en segundo plano
-            if phase == .background { model.stop() }
+        .onDisappear {
+            // un artefacto o una pantalla encima no cierra la conversación; salir de la pila sí
+            guard !stillOpen else { return }
+            model.stop()
+            Speaker.shared.stop()
         }
-        .onChange(of: model.connected) { sendDraftIfNeeded() }
-        .onChange(of: model.busy) {
-            if !model.busy { Task { await store.refreshArtifacts() } }  // el turno puede haber creado artefactos
+        .onChange(of: phase) { _, new in
+            // iOS corta el SSE en segundo plano: se vuelve a abrir al volver. Bajar el Centro de Control no lo toca.
+            if new == .background { model.stop() }
+            else if new == .active && !closing && !model.connected { model.stop(); model.start() }
         }
-    }
-
-    /// La LazyVStack estima alturas y, al medir el Markdown, el contenido encoge: un único scrollTo
-    /// se quedaba pasado del final y abría con un hueco vacío bajo el último mensaje. Se repite tras medir.
-    private func settle(_ proxy: ScrollViewProxy) {
-        proxy.scrollTo("fondo", anchor: .bottom)
-        Task {
-            for ms in [120, 400] {
-                try? await Task.sleep(for: .milliseconds(ms))
-                proxy.scrollTo("fondo", anchor: .bottom)
-            }
+        .onChange(of: model.connected) { old, new in
+            sendDraftIfNeeded()
+            if model.hasConnected, old != new { AccessibilityNotification.Announcement(new ? "Conexión recuperada" : "Sin conexión").post() }
         }
-    }
-
-    // MARK: mensajes
-
-    @ViewBuilder private func row(_ m: Msg, index: Int, isLast: Bool) -> some View {
-        let finished = m.role == "assistant" && !(isLast && model.busy)
-        let copyText = m.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n")
-        VStack(alignment: .leading, spacing: 6) {
-            MessageView(msg: m, tools: model.tools)
-            if finished && !copyText.isEmpty {
-                MessageActions(text: copyText, index: index)
-            }
+        .onChange(of: model.busy) { old, new in
+            if !new { Task { await store.refreshArtifacts() } }  // el turno puede haber creado artefactos
+            if old && !new { AccessibilityNotification.Announcement("Respuesta terminada").post() }
         }
+        .onChange(of: model.notice) { _, new in
+            if let new { AccessibilityNotification.Announcement(new).post() }
+        }
+        .sensoryFeedback(.impact(weight: .light), trigger: sendCount)
+        .sensoryFeedback(.impact, trigger: aborting) { _, new in new }
     }
 
     // MARK: barra superior
@@ -246,12 +218,60 @@ struct ChatScreen: View {
 
     private var bottomBar: some View {
         VStack(alignment: .leading, spacing: 8) {
+            connectionBar
+            toastBar
             queueView
             artifactsCapsule
             Composer(text: $input, images: $images, placeholder: model.host == nil ? "Responde a Claude" : "Usa / para comandos", busy: model.busy,
                      onSend: { send() },
-                     onStop: { Task { input = await model.abort() } })
+                     onStop: { stop() })
             .codeStyle(model.host != nil)
+        }
+        .animation(.snappy, value: model.connected)
+        .animation(.snappy, value: model.queued)
+        .animation(.snappy, value: model.toast)
+    }
+
+    /// Sin conexión tras haberla tenido (o con un error): dice qué pasa y deja reintentar.
+    @ViewBuilder private var connectionBar: some View {
+        if !model.connected && (model.hasConnected || model.failure != nil) {
+            Button { model.retry() } label: {
+                HStack(spacing: 8) {
+                    if model.failure == nil { ProgressView().controlSize(.small) }
+                    Text(model.failure ?? "Reconectando…")
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Text("Reintentar").fontWeight(.semibold)
+                }
+                .font(.claude(size: 14))
+                .foregroundStyle(Color.omp.texto2)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 20))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .transition(.opacity.combined(with: .move(edge: .bottom)))
+            .accessibilityIdentifier("chat-retry")
+        }
+    }
+
+    /// Aviso informativo de una extensión: no tapa nada y se va solo.
+    @ViewBuilder private var toastBar: some View {
+        if let toast = model.toast {
+            Text(toast)
+                .font(.claude(size: 14))
+                .foregroundStyle(Color.omp.texto2)
+                .lineLimit(3)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .accessibilityIdentifier("chat-toast")
         }
     }
 
@@ -338,19 +358,173 @@ struct ChatScreen: View {
         let text = input, imgs = images
         input = ""
         images = []
-        Task { await model.send(text, images: imgs) }
+        sendCount += 1
+        Task {
+            // si no salió, el mensaje y las fotos vuelven al compositor (sin pisar lo que se haya escrito mientras)
+            guard !(await model.send(text, images: imgs)) else { return }
+            input = input.isEmpty ? text : text + "\n\n" + input
+            images = imgs + images
+        }
+    }
+
+    /// Detener: el texto que estaba en cola vuelve al compositor sin borrar lo que se esté escribiendo.
+    private func stop() {
+        guard !aborting else { return }
+        aborting = true
+        Task {
+            let restored = await model.abort()
+            aborting = false
+            if !restored.isEmpty { input = input.isEmpty ? restored : restored + "\n\n" + input }
+        }
     }
 
     private func sendDraftIfNeeded() {
         guard model.connected, !draftSent, let d = initialDraft, !d.isEmpty else { return }
         draftSent = true
-        Task { await model.send(d.text, images: d.images) }
+        Task {
+            guard !(await model.send(d.text, images: d.images)) else { return }
+            // no salió: queda en el compositor para mandarlo a mano (reenviarlo solo podría duplicarlo)
+            if input.isEmpty { input = d.text }
+            if images.isEmpty { images = d.images }
+        }
     }
 }
 
 struct UIRequest: Identifiable {
     let json: JSON
     var id: String { json["id"]?.stringValue ?? "" }
+}
+
+/// Lista de mensajes: es la única parte de la pantalla que depende de `messages`, así que cada token
+/// no reevalúa la barra superior ni el compositor.
+private struct MessagesList: View {
+    let model: ChatModel
+    @State private var atBottom = true
+    @State private var scrolling = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let items = model.display
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    if model.hiddenCount > 0 {
+                        Label("\(model.hiddenCount) mensajes anteriores no se muestran", systemImage: "arrow.up")
+                            .font(.claude(size: 13))
+                            .foregroundStyle(Color.omp.texto2)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(Color.omp.superficie, in: Capsule())
+                            .frame(maxWidth: .infinity)
+                    }
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, m in
+                        if !m.isBlank {
+                            row(m, index: index, isLast: index == items.count - 1)
+                        }
+                    }
+                    if model.busy && model.connected {
+                        SparkMark(size: 22, working: !reduceMotion)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Trabajando")
+                            .accessibilityIdentifier("chat-working")
+                            .transition(.opacity)
+                    } else if !model.busy, items.last?.role == "assistant" {
+                        Text("Claude es una IA y puede cometer errores.")
+                            .font(.claude(size: 13))
+                            .foregroundStyle(Color.omp.texto3)
+                            .accessibilityIdentifier("chat-disclaimer")
+                            .transition(.opacity)
+                    }
+                    Color.clear.frame(height: 1).id("fondo")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .animation(.snappy, value: model.busy)
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            .onScrollPhaseChange { _, new in scrolling = new != .idle }
+            .onScrollGeometryChange(for: CGFloat.self) { g in
+                g.contentSize.height - g.visibleRect.maxY
+            } action: { _, distance in
+                // solo el dedo saca de «seguir el final»; el contenido que crece no
+                if distance < 80 { atBottom = true } else if scrolling { atBottom = false }
+            }
+            .overlay {
+                if model.messages.isEmpty && !model.connected && model.failure == nil {
+                    ProgressView().accessibilityLabel("Conectando")
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !atBottom {
+                    Button {
+                        atBottom = true
+                        withAnimation(.snappy) { proxy.scrollTo("fondo", anchor: .bottom) }
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color.omp.texto)
+                            .frame(width: 40, height: 40)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 10)
+                    .transition(.scale.combined(with: .opacity))
+                    .accessibilityLabel("Ir al final")
+                    .accessibilityIdentifier("chat-scroll-bottom")
+                }
+            }
+            .animation(.snappy, value: atBottom)
+            .onAppear { settle(proxy) }
+            .onChange(of: model.messages.count) {
+                // un mensaje propio recién enviado lleva siempre al final
+                if atBottom || model.messages.last?.role == "user" {
+                    atBottom = true
+                    settle(proxy)
+                }
+            }
+            .onChange(of: model.messages.last?.blocks.last?.text.utf8.count) {
+                if atBottom { proxy.scrollTo("fondo", anchor: .bottom) }
+            }
+            .onChange(of: model.busy) { if atBottom { settle(proxy) } }
+        }
+    }
+
+    /// La LazyVStack estima alturas y, al medir el Markdown, el contenido encoge: un único scrollTo
+    /// se quedaba pasado del final y abría con un hueco vacío bajo el último mensaje. Se repite tras medir.
+    private func settle(_ proxy: ScrollViewProxy) {
+        proxy.scrollTo("fondo", anchor: .bottom)
+        Task {
+            for ms in [120, 400] {
+                try? await Task.sleep(for: .milliseconds(ms))
+                guard atBottom else { return }
+                proxy.scrollTo("fondo", anchor: .bottom)
+            }
+        }
+    }
+
+    /// Solo los estados de las herramientas de la fila: un `tool_execution_update` no reevalúa las demás.
+    private func tools(of m: Msg) -> [String: ToolState] {
+        var result: [String: ToolState] = [:]
+        for block in m.blocks {
+            if let id = block.toolId, let state = model.tools[id] { result[id] = state }
+        }
+        return result
+    }
+
+    @ViewBuilder private func row(_ m: Msg, index: Int, isLast: Bool) -> some View {
+        let finished = m.role == "assistant" && !(isLast && model.busy)
+        let copyText = m.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n")
+        VStack(alignment: .leading, spacing: 6) {
+            MessageView(msg: m, tools: tools(of: m)).equatable()
+            if finished && !copyText.isEmpty {
+                MessageActions(text: copyText, index: index)
+                    .transition(.opacity)
+            }
+        }
+    }
 }
 
 /// Lee una respuesta en voz alta (es-ES); volver a pulsar la misma la detiene.
@@ -371,10 +545,10 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         synth.stopSpeaking(at: .immediate)
         current = nil
         speakingId = nil
-        guard !wasSpeaking else { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        guard !wasSpeaking else { return deactivate() }
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
         try? AVAudioSession.sharedInstance().setActive(true)
-        let utterance = AVSpeechUtterance(string: text)
+        let utterance = AVSpeechUtterance(string: Self.spoken(text))
         utterance.voice = AVSpeechSynthesisVoice(language: "es-ES")
         current = utterance
         speakingId = id
@@ -384,6 +558,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     func stop() {
         synth.stopSpeaking(at: .immediate)
         current = nil
+        if speakingId != nil { deactivate() }
         speakingId = nil
     }
 
@@ -391,6 +566,19 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         guard utterance === current else { return }
         current = nil
         speakingId = nil
+        deactivate()
+    }
+
+    /// Devuelve el audio a la música o el podcast que estuviera sonando.
+    private func deactivate() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// Sin los signos de Markdown, que el sintetizador leería uno a uno.
+    private static func spoken(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)^\s{0,3}(#{1,6}|>|[-*+])\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[*`]+"#, with: "", options: .regularExpression)
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
@@ -407,6 +595,7 @@ struct MessageActions: View {
     let text: String
     let index: Int
     @State private var copied = 0
+    @State private var showCheck = false
 
     private var speaking: Bool { Speaker.shared.speakingId == index }
 
@@ -415,8 +604,9 @@ struct MessageActions: View {
             Button {
                 UIPasteboard.general.string = text
                 copied += 1
+                showCheck = true
             } label: {
-                CIcon(.copy, size: 20)
+                CIcon(showCheck ? .check : .copy, size: 20)
                     .foregroundStyle(Color.omp.texto3)
                     .frame(width: 44, height: 40)
                     .contentShape(Rectangle())
@@ -436,13 +626,19 @@ struct MessageActions: View {
         }
         .padding(.leading, -10)
         .sensoryFeedback(.success, trigger: copied)
+        .task(id: copied) {
+            guard showCheck else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            showCheck = false
+        }
     }
 }
 
-struct MessageView: View {
+struct MessageView: View, Equatable {
     let msg: Msg
     let tools: [String: ToolState]
 
+    /// Bloques seguidos de herramientas van juntos; el texto o razonamiento vacío (recién empezado) no se pinta.
     private var blockRuns: [Range<Int>] {
         var runs: [Range<Int>] = []
         var index = 0
@@ -451,6 +647,8 @@ struct MessageView: View {
             index += 1
             if msg.blocks[start].kind == .tool {
                 while index < msg.blocks.count && msg.blocks[index].kind == .tool { index += 1 }
+            } else if msg.blocks[start].kind != .image && msg.blocks[start].text.isEmpty {
+                continue
             }
             runs.append(start..<index)
         }
@@ -476,6 +674,8 @@ struct MessageView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .background(Color.omp.burbujaUsuario, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Tú: " + texts.map(\.text).joined(separator: " "))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -490,7 +690,7 @@ struct MessageView: View {
                                              state: block.toolId.flatMap { tools[$0] })
                         })
                     } else {
-                        BlockView(block: msg.blocks[run.lowerBound], tool: nil)
+                        BlockView(block: msg.blocks[run.lowerBound], tool: nil).equatable()
                     }
                 }
                 if let error = msg.error {
@@ -502,6 +702,8 @@ struct MessageView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Claude")
         default:
             HStack(spacing: 10) {
                 Rectangle().fill(Color.omp.separador).frame(height: 1)
@@ -517,10 +719,12 @@ struct MessageView: View {
     }
 }
 
-struct BlockView: View {
+struct BlockView: View, Equatable {
     let block: Block
     let tool: ToolState?
     @State private var thinkingExpanded = false
+
+    static func == (l: BlockView, r: BlockView) -> Bool { l.block == r.block && l.tool == r.tool }
 
     var body: some View {
         switch block.kind {
@@ -563,16 +767,42 @@ struct BlockView: View {
     }
 }
 
+/// Imagen adjunta en base64. Se decodifica fuera del hilo principal y en miniatura, y se recuerda.
 struct Base64Image: View {
     let data: String
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    private static let cache = NSCache<NSNumber, UIImage>()
 
     var body: some View {
-        if let d = Data(base64Encoded: data), let ui = UIImage(data: d) {
-            Image(uiImage: ui).resizable().scaledToFit().frame(maxWidth: 240, maxHeight: 240)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .accessibilityLabel("Imagen adjunta")
-        } else {
-            Label("Imagen", systemImage: "photo").font(.claude(.caption))
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: 240, maxHeight: 240)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .accessibilityLabel("Imagen adjunta")
+            } else if failed {
+                Label("Imagen", systemImage: "photo").font(.claude(.caption))
+            } else {
+                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color.omp.superficie)
+                    .frame(width: 120, height: 120)
+                    .accessibilityHidden(true)
+            }
+        }
+        .task(id: data.count) {
+            let key = NSNumber(value: data.hashValue)
+            if let cached = Self.cache.object(forKey: key) { image = cached; return }
+            let source = data
+            let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let d = Data(base64Encoded: source), let ui = UIImage(data: d) else { return nil }
+                return ui.preparingThumbnail(of: CGSize(width: 720, height: 720)) ?? ui  // 240 pt a 3x
+            }.value
+            if let decoded {
+                Self.cache.setObject(decoded, forKey: key)
+                image = decoded
+            } else {
+                failed = true
+            }
         }
     }
 }

@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var testing = false
     @State private var connected = false
     @State private var connectionError: String?
+    @State private var testTask: Task<Void, Never>?
+    @FocusState private var field: Field?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Solo existe cuando la pantalla se presenta como hoja; en la primera configuración no hay store.
@@ -23,10 +25,18 @@ struct SettingsView: View {
         _draftAppearance = State(initialValue: defaults.string(forKey: "appearance") ?? "system")
     }
 
+    private enum Field { case server, token }
+
+    /// Un espacio o salto de línea pegado con el token daría un 401 difícil de ver.
+    private var cleanServer: String { draftServer.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var cleanToken: String { draftToken.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private var validDraft: Bool {
-        guard let api = API(server: draftServer, token: draftToken) else { return false }
+        guard let api = API(server: cleanServer, token: cleanToken) else { return false }
         return ["http", "https"].contains(api.base.scheme?.lowercased() ?? "")
     }
+
+    private var dirty: Bool { cleanServer != server || cleanToken != token || draftAppearance != appearance }
 
     private var isSheet: Bool { store != nil }
 
@@ -42,6 +52,9 @@ struct SettingsView: View {
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .focused($field, equals: .server)
+                            .submitLabel(.next)
+                            .onSubmit { field = .token }
                             .accessibilityLabel("URL del servidor")
                             .accessibilityIdentifier("settings.server")
                     }
@@ -59,6 +72,10 @@ struct SettingsView: View {
                             .font(.claudeMono(.subheadline))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                            .textContentType(.password)
+                            .focused($field, equals: .token)
+                            .submitLabel(.go)
+                            .onSubmit { field = nil }
                             .privacySensitive()
                             .accessibilityLabel("Token del servidor")
                             .accessibilityIdentifier("settings.token")
@@ -98,7 +115,7 @@ struct SettingsView: View {
                     .padding(16)
                     .accessibilityElement(children: .combine)
                     Divider().overlay(Color.omp.separador).padding(.leading, 16)
-                    Button { Task { await testConnection() } } label: {
+                    Button { runTest() } label: {
                         Text("Probar conexión")
                             .font(.claude(.body))
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -127,7 +144,7 @@ struct SettingsView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaBar(edge: .bottom) {
-            Button { save() } label: {
+            Button { saveAndConnect() } label: {
                 Text("Guardar y conectar")
                     .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
@@ -135,8 +152,8 @@ struct SettingsView: View {
                     .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
-            .disabled(!validDraft || testing)
-            .opacity(validDraft && !testing ? 1 : 0.5)
+            .disabled(!validDraft)
+            .opacity(validDraft ? 1 : 0.5)
             .accessibilityIdentifier("settings.save")
             .padding(16)
         }
@@ -145,7 +162,7 @@ struct SettingsView: View {
         .toolbar {
             if isSheet {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Listo") { dismiss() }
+                    Button(dirty ? "Cancelar" : "Listo") { dismiss() }
                         .font(.claude(.body).weight(.semibold))
                         .accessibilityIdentifier("settings.done")
                 }
@@ -154,8 +171,12 @@ struct SettingsView: View {
         .foregroundStyle(Color.omp.texto)
         .background(Color.omp.fondo.ignoresSafeArea())
         .presentationBackground(Color.omp.fondo)
+        .interactiveDismissDisabled(isSheet && dirty)
         .onChange(of: draftServer) { invalidateConnection() }
         .onChange(of: draftToken) { invalidateConnection() }
+        .onDisappear { testTask?.cancel() }
+        .sensoryFeedback(.success, trigger: connected) { _, new in new }
+        .sensoryFeedback(.error, trigger: connectionError) { _, new in new != nil }
     }
 
     @ViewBuilder private var appearanceOptions: some View {
@@ -191,34 +212,68 @@ struct SettingsView: View {
             .padding(.vertical, 4)
     }
 
+    /// Al editar los campos la prueba en curso deja de valer: se cancela en vez de esperar su timeout.
     private func invalidateConnection() {
+        testTask?.cancel()
+        testing = false
         connected = false
         connectionError = nil
     }
 
-    @MainActor private func testConnection() async {
-        guard validDraft, let api = API(server: draftServer, token: draftToken), !testing else { return }
-        let testedServer = draftServer
-        let testedToken = draftToken
+    private func runTest() {
+        testTask?.cancel()
+        testTask = Task { _ = await testConnection() }
+    }
+
+    /// `sessions()` espera 60 s por defecto; fuera de casa y sin VPN la prueba tarda 8 como mucho.
+    private func probe(_ api: API) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { _ = try await api.sessions() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(8))
+                throw APIError(message: "El servidor no responde. Fuera de casa necesitas la VPN.")
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// true si el servidor respondió con esos datos.
+    @MainActor @discardableResult private func testConnection() async -> Bool {
+        guard validDraft, let api = API(server: cleanServer, token: cleanToken) else { return false }
+        let testedServer = cleanServer
+        let testedToken = cleanToken
         testing = true
         connected = false
         connectionError = nil
-        defer { testing = false }
+        defer { if !Task.isCancelled { testing = false } }
         do {
-            _ = try await api.sessions()
-            guard draftServer == testedServer, draftToken == testedToken else { return }
+            try await probe(api)
+            guard cleanServer == testedServer, cleanToken == testedToken, !Task.isCancelled else { return false }
             connected = true
+            return true
         } catch {
-            guard draftServer == testedServer, draftToken == testedToken else { return }
+            guard !error.isCancellation, cleanServer == testedServer, cleanToken == testedToken else { return false }
             connectionError = error.localizedDescription
+            return false
         }
     }
 
     private func save() {
         guard validDraft else { return }
-        token = draftToken
-        server = draftServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        token = cleanToken
+        server = cleanServer
         appearance = draftAppearance
-        if isSheet { dismiss() }
+    }
+
+    /// Guarda y comprueba la conexión; la hoja solo se cierra si el servidor responde.
+    private func saveAndConnect() {
+        guard validDraft else { return }
+        save()
+        guard isSheet else { return }
+        testTask?.cancel()
+        testTask = Task {
+            if await testConnection() { dismiss() }
+        }
     }
 }

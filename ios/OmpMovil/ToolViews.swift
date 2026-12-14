@@ -32,6 +32,7 @@ struct ToolEntry: Identifiable {
 struct ToolGroupView: View {
     let entries: [ToolEntry]
     @State private var expanded = false
+    @State private var open: Set<String> = []  // filas desplegadas; viven aquí para no perderse al pasar de una herramienta a un grupo
 
     private var running: Bool { entries.contains { $0.state?.running == true } }
     private var errors: Int { entries.filter { $0.state?.isError == true }.count }
@@ -92,11 +93,19 @@ struct ToolGroupView: View {
                 .accessibilityIdentifier("tools-group-\(entries.first?.id ?? "empty")")
             }
             ForEach(visible) { entry in
-                ToolRow(entry: entry)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                ToolRow(entry: entry, expanded: Binding(
+                    get: { open.contains(entry.id) },
+                    set: { if $0 { open.insert(entry.id) } else { open.remove(entry.id) } }
+                ))
+                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
         }
         .animation(.snappy(duration: 0.3), value: expanded)
+        .animation(.snappy(duration: 0.3), value: visible.map(\.id))
+        .onChange(of: entries.count) { old, new in
+            // la herramienta suelta que se estaba mirando no desaparece al convertirse en grupo
+            if old == 1, new > 1, !open.isEmpty { expanded = true }
+        }
     }
 
     private var groupStatus: String {
@@ -112,7 +121,7 @@ struct ToolGroupView: View {
 /// Fila compacta de una herramienta: icono, nombre y resumen de una línea; al tocarla se despliega en una tarjeta.
 private struct ToolRow: View {
     let entry: ToolEntry
-    @State private var expanded = false
+    @Binding var expanded: Bool
 
     private var failed: Bool { entry.state?.isError == true }
 
@@ -201,8 +210,17 @@ private struct ToolTextPreview: View {
     let text: String
     var isError = false
     @State private var showFull = false
+    private let head: String     // las 12 primeras líneas
+    private let lineCount: Int
 
-    private var lines: [Substring] { text.split(separator: "\n", omittingEmptySubsequences: false) }
+    /// Se corta una sola vez: la salida de una herramienta en marcha puede ser enorme.
+    init(title: String, text: String, isError: Bool = false) {
+        self.title = title
+        self.text = text
+        self.isError = isError
+        head = text.split(separator: "\n", maxSplits: 12, omittingEmptySubsequences: false).prefix(12).joined(separator: "\n")
+        lineCount = text.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -210,7 +228,7 @@ private struct ToolTextPreview: View {
                 .font(.claude(size: 13, weight: .medium))
                 .foregroundStyle(Color.omp.texto3)
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(lines.prefix(12).joined(separator: "\n"))
+                Text(head)
                     .font(.claudeMono(size: 12))
                     .foregroundStyle(isError ? Color.omp.error : Color.omp.texto2)
                     .fixedSize(horizontal: true, vertical: true)
@@ -219,16 +237,16 @@ private struct ToolTextPreview: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.omp.codigoFondo, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            if lines.count > 12 {
+            if lineCount > 12 {
                 Button { showFull = true } label: {
-                    Text("Ver todo (\(lines.count) líneas)")
+                    Text("Ver todo (\(lineCount) líneas)")
                         .font(.claude(size: 14, weight: .medium))
                         .foregroundStyle(Color.omp.texto)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Ver salida completa de \(title.lowercased()), \(lines.count) líneas")
+                .accessibilityLabel("Ver salida completa de \(title.lowercased()), \(lineCount) líneas")
                 .accessibilityIdentifier("tool-show-full-\(title.lowercased())")
             }
         }
@@ -280,5 +298,11 @@ private struct ToolFullOutput: View {
             }
             .ompScreen()
         }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
+        .sensoryFeedback(.success, trigger: copied) { _, new in new }
     }
 }

@@ -44,6 +44,9 @@ struct RootView: View {
 struct MainView: View {
     @State private var store: AppStore
     @State private var width: CGFloat = 0
+    /// Arrastre en vivo del cajón: el contenido sigue al dedo y al soltar se decide por posición y velocidad.
+    @State private var dragX: CGFloat = 0
+    @State private var dragging = false
     @Environment(\.scenePhase) private var phase
 
     init(api: API) {
@@ -54,36 +57,42 @@ struct MainView: View {
         @Bindable var store = store
         let open = store.drawerOpen
         let drawerWidth = width * 0.85
+        // Desplazamiento actual del contenido y su fracción respecto al cajón completo.
+        let x = min(max((open ? drawerWidth : 0) + dragX, 0), drawerWidth)
+        let progress = drawerWidth > 0 ? x / drawerWidth : (open ? 1 : 0)
         ZStack(alignment: .leading) {
-            // Solo existe abierto: montado y oculto seguía en el árbol de accesibilidad y tapaba la pantalla.
-            if open {
+            // Solo existe abierto o arrastrándose: montado y oculto seguía en el árbol de accesibilidad y tapaba la pantalla.
+            if open || dragging {
                 ChatsDrawer()
                     .frame(width: drawerWidth)
                     .transition(.opacity)
+                    .simultaneousGesture(drawerDrag(drawerWidth))
             }
             content
+                .simultaneousGesture(edgeDrag(drawerWidth))
                 .allowsHitTesting(!open)
                 .accessibilityHidden(open)
                 .ignoresSafeArea(.keyboard, edges: open ? .bottom : [])
                 .overlay {
                     // Atenúa la pantalla asomando; tocarla o arrastrarla a la izquierda cierra el cajón.
-                    if open {
-                        Color.black.opacity(0.35)
-                            .contentShape(Rectangle())
-                            .onTapGesture { store.drawerOpen = false }
-                            .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
-                                if drag.translation.width < -40 { store.drawerOpen = false }
-                            })
-                            .accessibilityLabel("Cerrar chats")
-                            .accessibilityAddTraits(.isButton)
-                            .transition(.opacity)
-                    }
+                    Color.black.opacity(0.35 * progress)
+                        .contentShape(Rectangle())
+                        .onTapGesture { store.drawerOpen = false }
+                        .gesture(drawerDrag(drawerWidth))
+                        .allowsHitTesting(open)
+                        .accessibilityHidden(!open)
+                        .accessibilityLabel("Cerrar chats")
+                        .accessibilityAddTraits(.isButton)
                 }
-                .mask { RoundedRectangle(cornerRadius: open ? 48 : 0, style: .continuous).ignoresSafeArea() }
-                .offset(x: open ? drawerWidth : 0)
+                .mask { RoundedRectangle(cornerRadius: 48 * progress, style: .continuous).ignoresSafeArea() }
+                .offset(x: x)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .animation(.smooth(duration: 0.35), value: open)
+        .alert(store.notice?.title ?? "", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } }),
+               presenting: store.notice) { _ in
+            Button("Vale", role: .cancel) {}
+        } message: { Text($0.message) }
         .sheet(item: $store.sheet) { sheet in
             Group {
                 switch sheet {
@@ -98,12 +107,56 @@ struct MainView: View {
             .environment(store)
         }
         .environment(store)
-        .task { await store.refreshAll() }
+        .task { await store.refreshArtifacts() }
         .task(id: phase) {
             guard phase == .active else { return }
             await store.poll()
         }
         .onOpenURL { store.handle($0) }
+    }
+
+    /// Arrastre para abrir desde el borde izquierdo: solo en la raíz de Chat y Code (donde está el ☰), para no
+    /// pisar el gesto de volver atrás de las pantallas apiladas.
+    private func edgeDrag(_ drawerWidth: CGFloat) -> some Gesture {
+        // Espacio global: la vista que recibe el gesto es la que se desplaza, y en el local el dedo «no se movería».
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .onChanged { v in
+                if !dragging {
+                    guard !store.drawerOpen, store.sheet == nil, store.peek == nil,
+                          store.tab == .chat || store.tab == .code, store.path(store.tab).isEmpty,
+                          v.startLocation.x < 24, v.translation.width > abs(v.translation.height) else { return }
+                    dragging = true
+                }
+                dragX = min(max(v.translation.width, 0), drawerWidth)
+            }
+            .onEnded { v in
+                guard dragging else { return }
+                settle(open: v.translation.width > drawerWidth * 0.4 || v.predictedEndTranslation.width > drawerWidth * 0.6)
+            }
+    }
+
+    /// Arrastre a la izquierda sobre el cajón o sobre la pantalla asomando: el contenido sigue al dedo.
+    private func drawerDrag(_ drawerWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .onChanged { v in
+                if !dragging {
+                    guard store.drawerOpen, v.translation.width < -abs(v.translation.height) else { return }
+                    dragging = true
+                }
+                dragX = min(max(v.translation.width, -drawerWidth), 0)
+            }
+            .onEnded { v in
+                guard dragging else { return }
+                settle(open: !(v.translation.width < -drawerWidth * 0.3 || v.predictedEndTranslation.width < -drawerWidth * 0.5))
+            }
+    }
+
+    private func settle(open: Bool) {
+        withAnimation(.smooth(duration: 0.35)) {
+            dragging = false
+            dragX = 0
+            store.drawerOpen = open
+        }
     }
 
     // La barra va debajo, no superpuesta: un safeAreaBar externo no llega dentro de los
@@ -114,6 +167,7 @@ struct MainView: View {
                 ForEach(AppTab.allCases, id: \.self) { tab in
                     let shown = store.tab == tab
                     TabStack(tab: tab)
+                        .environment(\.isTabVisible, shown)
                         .opacity(shown ? 1 : 0)
                         .allowsHitTesting(shown)
                         .accessibilityHidden(!shown)
@@ -130,6 +184,11 @@ struct MainView: View {
             }
         }
     }
+}
+
+extension EnvironmentValues {
+    /// Falso en las pestañas que siguen montadas pero ocultas: sus pantallas no deben seguir vivas.
+    @Entry var isTabVisible = true
 }
 
 /// Pila de navegación de una pestaña.
@@ -161,7 +220,8 @@ struct RouteView: View {
     var body: some View {
         switch route {
         case .session(let id, let title, let draft):
-            OpenSessionView(id: id, title: title, draft: draft)
+            // Abierta desde un enlace en frío, la ruta no conoce aún el título: se toma de la lista cuando llega.
+            OpenSessionView(id: id, title: store.sessions.first { $0.id == id }?.displayTitle ?? title, draft: draft)
         case .live(let host, let draft):
             ChatScreen(api: store.api, host: host, draft: draft)
         case .project(let cwd):
@@ -182,13 +242,18 @@ struct OpenSessionView: View {
     @State private var target: Target?
     @State private var failure: String?
     @State private var preview: ChatModel?
+    @State private var attempt = 0
 
     private enum Target { case live(LiveHost), rpc }
 
+    /// Terminal de Herdr que ya tiene la conversación, si la lista ya lo sabe: se entra directo, sin pantalla de espera.
+    private var known: LiveHost? { store.sessions.first { $0.id == id }?.host }
+
     var body: some View {
-        switch target {
+        switch target ?? known.map(Target.live) {
         case .live(let host):
             ChatScreen(api: store.api, host: host, draft: draft, seed: preview)
+                .onAppear { if target == nil { target = .live(host) } }
         case .rpc:
             ChatScreen(api: store.api, sessionId: id, title: title, draft: draft, seed: preview)
         case nil:
@@ -220,7 +285,7 @@ struct OpenSessionView: View {
             .background(Color.omp.fondo)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .task { await open() }
+            .task(id: attempt) { await open() }
             .task {
                 let p = ChatModel(api: store.api, sessionId: id)
                 await p.preview()
@@ -233,7 +298,7 @@ struct OpenSessionView: View {
         VStack(spacing: 16) {
             if let failure {
                 Text(failure).font(.claude(.body)).foregroundStyle(Color.omp.texto)
-                Button("Reintentar") { Task { await open() } }
+                Button("Reintentar") { attempt += 1 }
                     .font(.claude(.body).weight(.semibold))
                 Button("Abrir aquí sin Herdr") { target = .rpc }
                     .font(.claude(.body))
@@ -247,14 +312,19 @@ struct OpenSessionView: View {
 
     private func open() async {
         failure = nil
-        if !store.sessionsLoaded { await store.refreshSessions() }
+        // Si el primer refresco falló no se sabe si hay Herdr: se reintenta antes de decidir.
+        if !store.sessionsLoaded || store.sessionsError != nil { await store.refreshSessions() }
         if let host = store.sessions.first(where: { $0.id == id })?.host {
-            target = .live(host)
+            withAnimation(.smooth) { target = .live(host) }
         } else if draft != nil || store.herdr == nil {
-            target = .rpc
+            withAnimation(.smooth) { target = .rpc }
         } else {
-            do { target = .live(try await store.api.openSession(id)) }
-            catch { failure = error.localizedDescription }
+            do {
+                let host = try await store.api.openSession(id)
+                withAnimation(.smooth) { target = .live(host) }
+            } catch {
+                if !error.isCancellation { failure = error.localizedDescription }
+            }
         }
     }
 }

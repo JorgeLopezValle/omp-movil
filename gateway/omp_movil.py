@@ -23,12 +23,16 @@ HA_URL, HA_TOKEN, HA_NOTIFY para avisar al iPhone vía Home Assistant; HC_BIN (c
 """
 import base64
 import glob
+import gzip
+import hashlib
 import json
 import os
 import queue
 import re
 import secrets
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -36,6 +40,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -44,6 +49,7 @@ SESSIONS = os.path.expanduser(os.environ.get("OMP_SESSIONS", "~/.omp/agent/sessi
 TOKEN = os.environ["OMP_MOVIL_TOKEN"]
 PORT = int(os.environ.get("OMP_MOVIL_PORT", "8787"))
 IPA = os.path.expanduser(os.environ.get("OMP_MOVIL_IPA", "~/omp-movil/dist/OmpMovil.ipa"))
+BLOBS = os.path.realpath(os.path.expanduser(os.environ.get("OMP_BLOBS", "~/.omp/agent/blobs")))
 IDLE_SECS = int(os.environ.get("OMP_MOVIL_IDLE", "900"))
 MAX_BODY = 32 << 20  # imágenes en base64 incluidas
 MACHINES = dict(p.split("=", 1) for p in os.environ.get("OMP_MOVIL_MACHINES", "servidor=local").split(",") if "=" in p)
@@ -65,6 +71,7 @@ class Agent:
         args = [OMP, "--mode", "rpc-ui"] + (["--resume", resume] if resume else [])
         self.p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   start_new_session=True)  # stderr de omp -> journal
+        AGENTS.procs.add(self.p.pid)  # externally_open() no lo cuenta como ajeno mientras arranca
         self.wlock = threading.Lock()
         self.subs = set()
         self.waiters = {}
@@ -75,14 +82,20 @@ class Agent:
         self.seq = 0
         self.ready = threading.Event()
         threading.Thread(target=self._read, daemon=True).start()
-        if not self.ready.wait(60):
-            self.stop()
-            raise RuntimeError("omp no arrancó")
-        self.call({"type": "negotiate_protocol", "protocolVersion": 2})
-        self.call({"type": "set_event_filter", "events": None, "messageUpdates": "delta"})
-        self.call({"type": "set_ask_dialog", "enabled": True})
-        st = self.call({"type": "get_state"})["data"]
-        self.session_id, self.session_file = st["sessionId"], st.get("sessionFile")
+        try:
+            if not self.ready.wait(60):
+                raise RuntimeError("omp no arrancó")
+            self.call({"type": "negotiate_protocol", "protocolVersion": 2})
+            self.call({"type": "set_event_filter", "events": None, "messageUpdates": "delta"})
+            self.call({"type": "set_ask_dialog", "enabled": True})
+            r = self.call({"type": "get_state"})
+            st = r.get("data") if r.get("success") else None
+            if not isinstance(st, dict) or "sessionId" not in st:
+                raise RuntimeError(r.get("error") or "omp no devolvió su estado")
+            self.session_id, self.session_file = st["sessionId"], st.get("sessionFile")
+        except BaseException:  # sin esto el omp a medio arrancar quedaría huérfano
+            self.kill()
+            raise
 
     def _read(self):
         chunk = None
@@ -103,10 +116,10 @@ class Agent:
                 self._dispatch(f)
             except Exception as e:  # un frame roto no debe tumbar la conversación
                 print("frame inválido:", e, file=sys.stderr)
-        self.alive = False
         for w in list(self.waiters.values()):
             w.put({"type": "response", "success": False, "error": "omp terminó"})
-        self._broadcast({"type": "gateway_exit"})
+        self._broadcast({"type": "gateway_exit"})  # antes de alive=False: el hilo SSE no sale sin enviarlo
+        self.alive = False
         AGENTS.drop(self)
 
     def _dispatch(self, f):
@@ -139,12 +152,18 @@ class Agent:
 
     def _broadcast(self, f):
         for q in list(self.subs):
-            q.put(f)
+            try:
+                q.put_nowait(f)
+            except queue.Full:  # cliente que no lee: se le suelta para que reconecte y resincronice
+                self.subs.discard(q)
 
     def send(self, obj):
         with self.wlock:
-            self.p.stdin.write(json.dumps(obj).encode() + b"\n")
-            self.p.stdin.flush()
+            try:
+                self.p.stdin.write(json.dumps(obj).encode() + b"\n")
+                self.p.stdin.flush()
+            except (OSError, ValueError):  # omp ya salió o se está cerrando
+                raise RuntimeError("omp terminó")
 
     def call(self, cmd, timeout=120):
         with self.wlock:
@@ -167,22 +186,56 @@ class Agent:
         except OSError:
             pass
 
+    def kill(self):
+        """Termina el proceso sin esperar a que cierre por su cuenta."""
+        self.stop()
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                self.p.send_signal(sig)
+                self.p.wait(5)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+            except OSError:
+                return
+
 
 class Registry:
     def __init__(self):
         self.lock = threading.Lock()
         self.by_id = {}
+        self.starting = {}  # sid -> arranque en curso, para que los demás esperen a ese y no al candado
+        self.procs = set()  # pids de todos los omp de la pasarela, también los que aún arrancan
 
     def get(self, sid):
         with self.lock:
             a = self.by_id.get(sid)
             if a and a.alive:
                 return a
+            st = self.starting.get(sid)
+            mine = st is None
+            if mine:
+                st = self.starting[sid] = {"ev": threading.Event(), "agent": None, "err": None}
+        if not mine:
+            st["ev"].wait()
+            if st["err"]:
+                raise st["err"]
+            return st["agent"]
+        try:
             path = session_path(sid)
-            if not path:
-                return None
-            a = self.by_id[sid] = Agent(header(path).get("cwd") or os.path.expanduser("~"), resume=path)
-            return a
+            if path:
+                a = Agent(header(path).get("cwd") or os.path.expanduser("~"), resume=path)
+                with self.lock:
+                    self.by_id[sid] = a
+                st["agent"] = a
+            return st["agent"]
+        except BaseException as e:
+            st["err"] = e
+            raise
+        finally:
+            with self.lock:
+                self.starting.pop(sid, None)
+            st["ev"].set()
 
     def new(self, cwd):
         a = Agent(cwd)
@@ -192,13 +245,14 @@ class Registry:
 
     def drop(self, agent):
         with self.lock:
+            self.procs.discard(agent.p.pid)
             for k, v in list(self.by_id.items()):
                 if v is agent:
                     del self.by_id[k]
 
     def pids(self):
         with self.lock:
-            return {a.p.pid for a in self.by_id.values()}
+            return set(self.procs)
 
     def reap(self):
         while True:
@@ -241,10 +295,53 @@ def tail_entries(path, limit=200, chunk=4 << 20):
             last = e
     out = []
     while last and len(out) < limit:  # se sube por parentId: solo la rama en uso, sin las abandonadas
-        if last.get("type") in ("message", "custom_message"):
-            out.append(last)
+        if _visible(last):
+            out.append(_slim(last))
         last = by_id.get(last.get("parentId"))
     return out[::-1]
+
+
+def _visible(e):
+    """Solo cuentan los mensajes y los prompts de invitados; el resto (avisos, recordatorios ocultos) la app lo ignora."""
+    if e.get("type") == "custom_message":
+        return e.get("customType") == "collab-prompt"
+    if e.get("type") != "message":
+        return False
+    m = e.get("message")
+    return isinstance(m, dict) and m.get("display") is not False and m.get("role") != "developer"
+
+
+_HEAVY = ("providerPayload", "details", "usage", "contextSnapshot", "requestControls")  # la app no los lee
+
+
+def _slim(e):
+    m = e.get("message")
+    if isinstance(m, dict):
+        for k in _HEAVY:
+            m.pop(k, None)
+        if isinstance(m.get("content"), list):
+            for c in m["content"]:
+                if isinstance(c, dict) and c.get("type") == "image":
+                    _resolve_blob(c)
+    return e
+
+
+def _resolve_blob(c):
+    """omp guarda las imágenes como `blob:sha256:<hex>` y el fichero en ~/.omp/agent/blobs; la app espera base64."""
+    d = c.get("data")
+    if not isinstance(d, str) or not d.startswith("blob:sha256:"):
+        return
+    h = d[12:]
+    if not re.fullmatch(r"[0-9a-f]{64}", h):
+        return
+    p = os.path.realpath(os.path.join(BLOBS, h))
+    if os.path.dirname(p) != BLOBS:
+        return
+    try:
+        with open(p, "rb") as fh:
+            c["data"] = base64.b64encode(fh.read()).decode("ascii")
+    except OSError:
+        pass
 
 
 def header(path):
@@ -327,29 +424,64 @@ def last_reply(sid):
     return last
 
 
-def externally_open():
-    """Ficheros de sesión que otro proceso omp (Herdr, terminal) tiene abiertos."""
-    mine, out = AGENTS.pids(), set()
+_scan = [0.0, {}]  # (monotonic, pid -> ficheros de sesión abiertos): recorrer /proc entero cuesta ~20 ms
+SCAN_TTL = 3.0
+
+
+def _scan_omp():
+    out = {}
     for pid in os.listdir("/proc"):
-        if not pid.isdigit() or int(pid) in mine:
+        if not pid.isdigit():
             continue
         try:
-            if open(f"/proc/{pid}/comm").read().strip() != "omp":
-                continue
-            for arg in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0"):
-                if arg.startswith(b"--resume="):
-                    out.add(os.path.realpath(arg[9:].decode()))
+            with open(f"/proc/{pid}/comm") as f:
+                if f.read().strip() != "omp":
+                    continue
+            files = set()
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                for arg in f.read().split(b"\0"):
+                    if arg.startswith(b"--resume="):
+                        files.add(os.path.realpath(arg[9:].decode()))
             for fd in os.listdir(f"/proc/{pid}/fd"):
                 target = os.readlink(f"/proc/{pid}/fd/{fd}")
                 if target.endswith(".jsonl") and target.startswith(SESSIONS):
-                    out.add(target)
+                    files.add(target)
+            out[int(pid)] = files
         except OSError:
             continue
     return out
 
 
+def externally_open(fresh=False):
+    """Ficheros de sesión que otro proceso omp (Herdr, terminal) tiene abiertos."""
+    if fresh or time.monotonic() - _scan[0] > SCAN_TTL:
+        _scan[:] = [time.monotonic(), _scan_omp()]
+    mine = AGENTS.pids()
+    return {f for pid, files in _scan[1].items() if pid not in mine for f in files}
+
+
+def _mtime(p):
+    try:
+        return os.path.getmtime(p)
+    except OSError:  # desapareció entre el glob y el sort
+        return 0.0
+
+
+def _prune(paths):
+    live = set(paths)
+    for cache in (_meta_cache, _last_cache, _art_cache):
+        for k in [k for k in list(cache) if k not in live]:
+            cache.pop(k, None)
+
+
 def list_sessions(limit=400):
-    paths = sorted(glob.glob(os.path.join(glob.escape(SESSIONS), "*", "*.jsonl")), key=os.path.getmtime, reverse=True)
+    return [row for _, row in _sessions(limit)]
+
+
+def _sessions(limit):
+    """(ruta del jsonl, fila de /api/sessions) de las sesiones más recientes."""
+    paths = sorted(glob.glob(os.path.join(glob.escape(SESSIONS), "*", "*.jsonl")), key=_mtime, reverse=True)
+    _prune(paths)
     ext = externally_open()
     hosts = {h["sessionId"]: h for h in fetch(LOCAL)["hosts"]} if LOCAL else {}
     with AGENTS.lock:
@@ -364,9 +496,9 @@ def list_sessions(limit=400):
         if not m["id"] or not m["first"] and not m["title"]:
             continue  # sesiones vacías
         a, h = live.get(m["id"]), hosts.get(m["id"])
-        out.append({"id": m["id"], "title": m["title"] or m["first"], "preview": m["first"], "cwd": m["cwd"],
-                    "updated": m["mtime"], "live": bool(a or h), "busy": bool(a and a.busy or h and h.get("busy")),
-                    "external": not h and os.path.realpath(p) in ext, "host": h})
+        out.append((p, {"id": m["id"], "title": m["title"] or m["first"], "preview": m["first"], "cwd": m["cwd"],
+                        "updated": m["mtime"], "live": bool(a or h), "busy": bool(a and a.busy or h and h.get("busy")),
+                        "external": not h and os.path.realpath(p) in ext, "host": h}))
         if len(out) >= limit:
             break
     return out
@@ -386,21 +518,28 @@ def _writes(path):
     if hit and hit[0] == st.st_mtime:
         return hit[1]
     found = {}
-    for o in _write_calls(path):
-        p, ts, content = o
-        found[p] = (ts, len(content.encode()))
+    for p, ts, content, off in _write_calls(path):
+        found[p] = (ts, len(content.encode()), off)
     _art_cache[path] = (st.st_mtime, found)
     return found
 
 
-def _write_calls(path):
+def _write_calls(path, start=0, once=False):
+    """(ruta, marca de tiempo, contenido, offset de la línea) de cada write; `once` lee solo la línea de `start`."""
     with open(path, "rb") as fh:
+        fh.seek(start)
+        off = start
         for line in fh:
+            at, off = off, off + len(line)
             if b'"name":"write"' not in line:
+                if once:
+                    return
                 continue
             try:
                 o = json.loads(line)
             except ValueError:
+                if once:
+                    return
                 continue
             for c in (o.get("message") or {}).get("content") or []:
                 if not isinstance(c, dict) or c.get("type") != "toolCall" or c.get("name") != "write":
@@ -408,7 +547,9 @@ def _write_calls(path):
                 a = c.get("arguments") or {}
                 p, content = a.get("path"), a.get("content")
                 if isinstance(p, str) and isinstance(content, str) and "://" not in p:
-                    yield p, _epoch(o.get("timestamp")), content
+                    yield p, _epoch(o.get("timestamp")), content, at
+            if once:
+                return
 
 
 def _epoch(ts):
@@ -424,15 +565,12 @@ def _lang(p):
 
 def list_artifacts(limit=300):
     out = []
-    for s in list_sessions(limit=200):
-        sp = session_path(s["id"])
-        if not sp:
-            continue
+    for sp, s in _sessions(200):
         try:
             writes = _writes(sp)
         except OSError:
             continue
-        for p, (ts, size) in writes.items():
+        for p, (ts, size, _) in writes.items():
             out.append({"sessionId": s["id"], "sessionTitle": s["title"], "path": p, "name": os.path.basename(p) or p,
                         "lang": _lang(p), "size": size, "updated": ts or s["updated"]})
     out.sort(key=lambda a: a["updated"], reverse=True)
@@ -444,9 +582,17 @@ def artifact_content(sid, path):
     if not sp:
         return 404, {"error": "conversación no encontrada"}
     last = None
-    for p, _, content in _write_calls(sp):
-        if p == path:
-            last = content
+    try:
+        off = _writes(sp).get(path, (0, 0, None))[2]  # la última línea con un write a esa ruta
+        for p, _, content, _ in _write_calls(sp, off, once=True) if off is not None else ():
+            if p == path:
+                last = content
+        if last is None:  # el fichero cambió desde que se indexó: se relee entero
+            for p, _, content, _ in _write_calls(sp):
+                if p == path:
+                    last = content
+    except OSError:
+        return 404, {"error": "conversación no encontrada"}
     if last is None:
         return 404, {"error": "artefacto no encontrado"}
     return 200, {"path": path, "content": last, "lang": _lang(path)}
@@ -474,20 +620,42 @@ def save_owned():
 
 _live = {}      # máquina -> (monotonic, resultado)
 _refreshing = set()
-ID_RE = re.compile(r"^[\w-]+$")
-CWD_RE = re.compile(r"^/[\w./@+ -]*$")
-ARG_RE = re.compile(r"^[\w./:@+-]+$")
-CMD_RE = re.compile(r"^/(compact|switch [\w./:@+-]+)$")
+_inflight = {}  # máquina -> Event de la consulta en curso: las demás peticiones esperan a esa
+_fails = {}     # máquina -> consultas fallidas seguidas
+_missing = {}   # (máquina, instanceId) -> listados seguidos sin ese host
+LIVE_TTL = 3.0  # algo más que el sondeo de la app (~2,3 s): así la caché acierta
+RETRY_OFFLINE = 6.0
+ID_RE = re.compile(r"[\w-]+")
+CWD_RE = re.compile(r"/[\w./@+ -]*")
+ARG_RE = re.compile(r"[\w./:@+][\w./:@+-]*")
+CMD_RE = re.compile(r"/(compact|switch [\w./:@+][\w./:@+-]*)")
 
 
 def run(machine, argv, timeout):
     """Ejecuta argv en la máquina (local directo, resto por ssh)."""
     target = MACHINES[machine]
     cmd = argv if target == "local" else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", target, shlex.join(argv)]
+    # grupo propio: al vencer el tiempo se mata también lo que ssh haya lanzado (docker exec … nc)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"tiempo agotado ({timeout} s)")
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            p.kill()
+        try:
+            p.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise RuntimeError(f"tiempo agotado ({timeout:.0f} s)")
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def last_line(text, default):
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    return lines[-1][:200] if lines else default
 
 
 def omp_argv(machine, *args):
@@ -498,28 +666,58 @@ def hc_argv(machine, *args):
     return [HC if MACHINES[machine] == "local" else "hc", *args]
 
 
-def fetch(machine, fresh=False):
-    with LOCK:
-        hit = _live.get(machine)
-        if hit and not fresh:
-            age = time.monotonic() - hit[0]
-            if age < 2:
-                return hit[1]
-            if not hit[1]["online"]:  # máquina caída: se reintenta aparte y nadie espera al ssh
-                if age > 30 and machine not in _refreshing:
-                    _refreshing.add(machine)
-                    threading.Thread(target=_refresh, args=(machine,), daemon=True).start()
+def fetch(machine, fresh=False, timeout=8):
+    """Estado de una máquina. Sin `fresh`, usa la caché y junta las consultas simultáneas en una sola."""
+    mine = None
+    if not fresh:
+        with LOCK:
+            hit = _live.get(machine)
+            if hit:
+                age = time.monotonic() - hit[0]
+                if age < LIVE_TTL:
+                    return hit[1]
+                if not hit[1]["online"]:  # máquina caída: se reintenta aparte y nadie espera al ssh
+                    if age > RETRY_OFFLINE and machine not in _refreshing:
+                        _refreshing.add(machine)
+                        threading.Thread(target=_refresh, args=(machine,), daemon=True).start()
+                    return hit[1]
+            ev = _inflight.get(machine)
+            if ev is None:
+                mine = _inflight[machine] = threading.Event()
+        if mine is None:
+            ev.wait(timeout + 5)
+            with LOCK:
+                hit = _live.get(machine)
+            if hit:
                 return hit[1]
     try:
-        r = run(machine, omp_argv(machine, "collab", "list", "--json"), 8)
+        return _query(machine, fresh, timeout)
+    finally:
+        if mine is not None:
+            with LOCK:
+                _inflight.pop(machine, None)
+            mine.set()
+
+
+def _query(machine, fresh, timeout):
+    try:
+        r = run(machine, omp_argv(machine, "collab", "list", "--json"), timeout)
         if r.returncode:
-            raise RuntimeError((r.stderr or r.stdout).strip()[-200:] or f"código {r.returncode}")
+            raise RuntimeError(last_line(r.stderr or r.stdout, f"código {r.returncode}"))
         hosts = json.loads(r.stdout)["hosts"]
         with LOCK:
             ids = {h["instanceId"] for h in hosts}
-            gone = [k for k in OWNED if k[0] == machine and k[1] not in ids]
+            gone = []
+            for k in [k for k in OWNED if k[0] == machine]:
+                if k[1] in ids:
+                    _missing.pop(k, None)
+                else:  # un listado vacío transitorio no debe borrar el terminal: hacen falta dos seguidos
+                    _missing[k] = _missing.get(k, 0) + 1
+                    if _missing[k] >= 2:
+                        gone.append(k)
             for k in gone:
                 del OWNED[k]
+                _missing.pop(k, None)
             if gone:
                 save_owned()
             hosts = [{**h, "machine": machine, "closable": (machine, h["instanceId"]) in OWNED,
@@ -528,8 +726,18 @@ def fetch(machine, fresh=False):
             for h in hosts:
                 h["last"] = last_reply(h["sessionId"])
         out = {"name": machine, "online": True, "error": None, "hosts": hosts}
+        _fails[machine] = 0
     except (RuntimeError, OSError, ValueError, KeyError) as e:
-        out = {"name": machine, "online": False, "error": str(e) or type(e).__name__, "hosts": []}
+        msg = str(e) or type(e).__name__
+        with LOCK:
+            prev = _live.get(machine)
+            _fails[machine] = n = _fails.get(machine, 0) + 1
+        if n == 1:
+            print(f"{machine}: collab list falló: {msg}", file=sys.stderr, flush=True)
+        if not fresh and n == 1 and prev and prev[1]["online"]:
+            out = prev[1]  # un fallo suelto no tumba la máquina: se conserva lo último bueno
+        else:
+            out = {"name": machine, "online": False, "error": msg, "hosts": []}
     with LOCK:
         _live[machine] = (time.monotonic(), out)
     return out
@@ -641,6 +849,8 @@ ls -1td ./*/ 2>/dev/null | head -40 | while read -r d; do f=$(ls -1t "$d"*.jsonl
 done
 true"""
     r = run(machine, ["sh", "-c", script], 15)
+    if r.returncode:  # el script acaba en `true`: un código distinto es ssh sin llegar a la máquina
+        raise RuntimeError(last_line(r.stderr, "Sin conexión con la máquina"))
     return list(dict.fromkeys(r.stdout.splitlines()))[:25]
 
 
@@ -653,17 +863,30 @@ def link_live(machine, iid, body):
         if iid not in {h["instanceId"] for h in fetch(machine, True)["hosts"]}:
             return 404, {"error": "sesión desconocida"}
         return 502, {"error": out.strip()[-200:]}
-    j = json.loads(r.stdout)
+    try:
+        j = json.loads(r.stdout)
+        j["url"], j["generation"]
+    except (ValueError, KeyError, TypeError):
+        return 502, {"error": last_line(out, "omp no devolvió el enlace")}
     if body.get("generation") not in (None, j["generation"]):
         return 409, {"error": "stale_generation"}
     watch(machine, iid)
     return 200, {"url": j["url"], "generation": j["generation"]}
 
 
-def launch(machine, cwd, args):
+LAUNCH_SECS = 35  # menos que los timeouts de la app (40 s spawn, 45 s abrir): que el error lo dé la pasarela
+
+
+def launch(machine, cwd, args, deadline=None):
     """Abre omp en un terminal nuevo de Herdr, con espacio propio, y espera a que publique su host Collab.
-    Se empareja por pid: omp cambia de carpeta solo (en ~ arranca en una temporal), así que el cwd no sirve."""
-    first = fetch(machine, True)
+    Se empareja por pid: omp cambia de carpeta solo (en ~ arranca en una temporal), así que el cwd no sirve.
+    Todo el proceso cabe en `deadline` (instante monotonic)."""
+    deadline = deadline or time.monotonic() + LAUNCH_SECS
+
+    def left(cap):
+        return max(1.0, min(cap, deadline - time.monotonic()))
+
+    first = fetch(machine, True, left(8))
     if not first["online"]:
         return 502, {"error": first["error"]}
     before = {h["instanceId"] for h in first["hosts"]}
@@ -671,42 +894,61 @@ def launch(machine, cwd, args):
     cmd = hc_argv(machine, "run", "--bg", "--json", "--no-parent", "--cwd", cwd, "--name", "omp-movil-" + secrets.token_hex(4),
                   "--label", "herdr.space=sp" + secrets.token_hex(16), "--label", "herdr.tab=tb" + secrets.token_hex(16),
                   "--", "bash", "-lc", "exec " + shlex.join(["omp", *args]))
-    r = run(machine, ["sh", "-c", f"test -d {shlex.quote(cwd)} || exit 3; exec {shlex.join(cmd)}"], 15)
-    if r.returncode == 3:
-        return 400, {"error": f"no existe la carpeta {cwd}"}
+    addr = None
     try:
-        addr = json.loads(r.stdout)["address"]
-        pid = json.loads(run(machine, hc_argv(machine, "get", addr), 10).stdout)["pid"]
-    except (ValueError, KeyError, TypeError):
-        return 502, {"error": (r.stderr or r.stdout).strip()[-200:] or "Herdr no abrió el terminal"}
-    end = time.monotonic() + 30
-    while time.monotonic() < end:
-        time.sleep(1)
-        for h in fetch(machine, True)["hosts"]:
-            if h["instanceId"] not in before and h.get("pid") == pid:
-                with LOCK:
-                    OWNED[(machine, h["instanceId"])] = "hc:" + addr
-                    save_owned()
-                watch(machine, h["instanceId"])
-                return 200, {"host": {**h, "closable": True, "commands": True}}
-    kill_terminal(machine, "hc:" + addr)
-    return 504, {"error": "omp no publicó la sesión en 30 s"}
+        r = run(machine, ["sh", "-c", f"test -d {shlex.quote(cwd)} || exit 3; exec {shlex.join(cmd)}"], left(15))
+        if r.returncode == 3:
+            return 400, {"error": f"no existe la carpeta {cwd}"}
+        try:
+            addr = json.loads(r.stdout)["address"]
+            pid = json.loads(run(machine, hc_argv(machine, "get", addr), left(10)).stdout)["pid"]
+        except (ValueError, KeyError, TypeError):
+            if addr:
+                kill_in_background(machine, "hc:" + addr)
+            return 502, {"error": last_line(r.stderr or r.stdout, "Herdr no abrió el terminal")}
+        while time.monotonic() < deadline - 1:
+            time.sleep(1)
+            for h in fetch(machine, True, left(8))["hosts"]:
+                if h["instanceId"] not in before and h.get("pid") == pid:
+                    with LOCK:
+                        OWNED[(machine, h["instanceId"])] = "hc:" + addr
+                        save_owned()
+                    watch(machine, h["instanceId"])
+                    return 200, {"host": {**h, "closable": True, "commands": True}}
+    except RuntimeError as e:  # tiempo agotado de alguna orden
+        if addr:
+            kill_in_background(machine, "hc:" + addr)
+        return 504, {"error": str(e)}
+    kill_in_background(machine, "hc:" + addr)
+    return 504, {"error": "omp no publicó la sesión a tiempo"}
 
 
 def kill_terminal(machine, name):
+    """Devuelve el código de salida de la orden que mata el terminal."""
     if name.startswith("hc:"):
-        run(machine, hc_argv(machine, "kill", name[3:]), 10)
+        rc = run(machine, hc_argv(machine, "kill", name[3:]), 10).returncode
         run(machine, hc_argv(machine, "rm", name[3:]), 10)
-    else:  # sesiones tmux de versiones anteriores
-        run(machine, ["tmux", "kill-session", "-t", name], 10)
+        return rc
+    # sesiones tmux de versiones anteriores
+    return run(machine, ["tmux", "kill-session", "-t", name], 10).returncode
+
+
+def kill_in_background(machine, name):
+    def go():
+        try:
+            kill_terminal(machine, name)
+        except RuntimeError as e:
+            print("no se pudo cerrar", name, e, file=sys.stderr)
+
+    threading.Thread(target=go, daemon=True).start()
 
 
 def spawn_live(machine, body):
     cwd, model, thinking = body.get("cwd"), body.get("model"), body.get("thinking")
-    if not isinstance(cwd, str) or not CWD_RE.match(cwd) or ".." in cwd.split("/"):
+    if not isinstance(cwd, str) or not CWD_RE.fullmatch(cwd) or ".." in cwd.split("/"):
         return 400, {"error": "carpeta no válida"}
     for v in (model, thinking):
-        if v is not None and not (isinstance(v, str) and ARG_RE.match(v)):
+        if v is not None and not (isinstance(v, str) and ARG_RE.fullmatch(v)):
             return 400, {"error": "modelo o razonamiento no válidos"}
     args = (["--model", model] if model else []) + (["--thinking", thinking] if thinking else [])
     return launch(machine, cwd, args)
@@ -714,6 +956,7 @@ def spawn_live(machine, body):
 
 def open_session(sid):
     """Continúa una conversación guardada en Herdr; si ya está publicada, devuelve su host."""
+    t0 = time.monotonic()
     path = session_path(sid)
     if not path or not HERDR:
         return 404, {"error": "conversación no encontrada"}
@@ -723,6 +966,11 @@ def open_session(sid):
             return 200, {"host": h}
     with AGENTS.lock:
         a = AGENTS.by_id.get(sid)
+        starting = AGENTS.starting.get(sid)
+    if starting:  # el RPC del móvil aún arranca: se espera a que exista para cederle el sitio
+        starting["ev"].wait(60)
+        with AGENTS.lock:
+            a = AGENTS.by_id.get(sid)
     if a and a.alive:
         if a.busy or a.pending_ui:
             return 409, {"error": "omp está trabajando en esta conversación desde el móvil; espera a que termine."}
@@ -730,17 +978,21 @@ def open_session(sid):
         end = time.monotonic() + 10
         while a.alive and time.monotonic() < end:
             time.sleep(0.2)
-    if os.path.realpath(path) in externally_open():
+        if a.alive:
+            a.kill()
+            if a.p.poll() is None:
+                return 409, {"error": "omp no se cerró; inténtalo de nuevo"}
+    if os.path.realpath(path) in externally_open(fresh=True):
         return 409, {"error": "Está abierta en un terminal que no la comparte; continúala allí."}
     cwd = header(path).get("cwd") or ""
     if not os.path.isdir(cwd):
         cwd = os.path.expanduser("~")
-    return launch(HERDR, cwd, ["--resume", path])
+    return launch(HERDR, cwd, ["--resume", path], deadline=max(t0 + LAUNCH_SECS + 8, time.monotonic() + 15))
 
 
 def command_live(machine, iid, body):
     text = body.get("text")
-    if not isinstance(text, str) or not CMD_RE.match(text):
+    if not isinstance(text, str) or not CMD_RE.fullmatch(text):
         return 400, {"error": "comando no permitido"}
     with LOCK:
         name = OWNED.get((machine, iid), "")
@@ -752,28 +1004,47 @@ def command_live(machine, iid, body):
     return 204, None
 
 
-_models = [0.0, None]
+_models = [0.0, None]  # (monotonic de la última carga, lista); con _models_retry se frena tras un fallo
+_models_lock = threading.Lock()
+_models_retry = [0.0]
 
 
 def models():
-    if _models[1] is None or time.monotonic() - _models[0] > 600:
-        r = subprocess.run([OMP, "models", "--kind", "chat", "--json"], capture_output=True, text=True, timeout=30,
-                           stdin=subprocess.DEVNULL)
-        _models[:] = [time.monotonic(), [{"provider": m["provider"], "id": m["id"], "name": m.get("name") or m["id"]}
-                                         for m in json.loads(r.stdout)["models"]]]
-    return _models[1]
+    with _models_lock:  # una sola carga a la vez; las demás peticiones esperan su resultado
+        if _models[1] is None or time.monotonic() - _models[0] > 600:
+            if time.monotonic() < _models_retry[0]:
+                if _models[1] is None:
+                    raise RuntimeError("omp models falló hace poco")
+                return _models[1]
+            try:
+                r = subprocess.run([OMP, "models", "--kind", "chat", "--json"], capture_output=True, text=True,
+                                   timeout=30, stdin=subprocess.DEVNULL)
+                _models[:] = [time.monotonic(), [{"provider": m["provider"], "id": m["id"], "name": m.get("name") or m["id"]}
+                                                 for m in json.loads(r.stdout)["models"]]]
+            except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as e:
+                _models_retry[0] = time.monotonic() + 30
+                print("omp models falló:", e, file=sys.stderr)
+                if _models[1] is None:
+                    raise RuntimeError("no se pudo leer la lista de modelos")
+        return _models[1]
 
 
 def close_live(machine, iid):
     with LOCK:
-        name = OWNED.pop((machine, iid), None)
-        if name:
-            save_owned()
-        WATCH.pop((machine, iid), None)
-        _live.pop(machine, None)
+        name = OWNED.get((machine, iid))
     if not name:
         return 403, {"error": "esa sesión no la abrió la pasarela"}
-    kill_terminal(machine, name)
+    try:
+        rc = kill_terminal(machine, name)
+    except RuntimeError:
+        rc = 1
+    if rc and iid in {h["instanceId"] for h in fetch(machine, True)["hosts"]}:
+        return 502, {"error": "no se pudo cerrar el terminal; inténtalo de nuevo"}  # sigue vivo: se conserva el permiso de cerrarlo
+    with LOCK:
+        OWNED.pop((machine, iid), None)
+        save_owned()
+        WATCH.pop((machine, iid), None)
+        _live.pop(machine, None)
     return 204, None
 
 
@@ -783,7 +1054,10 @@ def get_live(parts):
     if len(parts) == 4 and parts[1] == "machines" and parts[3] == "dirs":
         if parts[2] not in MACHINES:
             return 404, {"error": "máquina desconocida"}
-        return 200, {"dirs": recent_dirs(parts[2])}
+        try:
+            return 200, {"dirs": recent_dirs(parts[2])}
+        except RuntimeError as e:
+            return 502, {"error": str(e)}
     return 404, {"error": "ruta desconocida"}
 
 
@@ -792,14 +1066,18 @@ def post_live(parts, body):
         key = body.get("key")
         if not isinstance(key, str) or not key:
             return 400, {"error": "falta key"}
-        PRESENCE[key] = time.monotonic()
+        now = time.monotonic()
+        for k, t in list(PRESENCE.items()):
+            if now - t > PRESENCE_SECS:
+                PRESENCE.pop(k, None)
+        PRESENCE[key] = now
         return 204, None
     if len(parts) < 4 or parts[1] != "live" or parts[2] not in MACHINES:
         return 404, {"error": "ruta desconocida"}
     machine = parts[2]
     if len(parts) == 4 and parts[3] == "spawn":
         return spawn_live(machine, body)
-    if len(parts) == 5 and ID_RE.match(parts[3]):
+    if len(parts) == 5 and ID_RE.fullmatch(parts[3]):
         if parts[4] == "link":
             return link_live(machine, parts[3], body)
         if parts[4] == "close":
@@ -809,9 +1087,44 @@ def post_live(parts, body):
     return 404, {"error": "ruta desconocida"}
 
 
+class ApiError(Exception):
+    """Error de la petición con su código HTTP."""
+
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):  # el cliente se fue: sin traza
+            super().handle_error(request, client_address)
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = 60  # un cliente que desaparece sin cerrar no deja el hilo bloqueado para siempre
+
     def log_message(self, fmt, *args):
         pass
+
+    def _guard(self, fn):
+        """Ejecuta un manejador: si el cliente cortó no hay nada que contestar; el resto de fallos van como JSON."""
+        try:
+            fn()
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+        except ApiError as e:
+            self._fail(e.code, str(e))
+        except Exception as e:
+            self._fail(500, str(e))
+
+    def _fail(self, code, msg):
+        try:
+            self._json(code, {"error": msg})
+        except OSError:
+            self.close_connection = True
 
     def _reply(self, code, obj):
         if obj is not None:
@@ -822,8 +1135,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
+        etag = None
+        if self.command == "GET" and code == 200:  # la app repite el sondeo: si nada cambió basta un 304
+            etag = 'W/"' + hashlib.blake2b(body, digest_size=12).hexdigest() + '"'
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return
+        if len(body) > 1024 and "gzip" in self.headers.get("Accept-Encoding", ""):
+            body, enc = gzip.compress(body, 5), "gzip"
+        else:
+            enc = None
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        if enc:
+            self.send_header("Content-Encoding", enc)
+        self.send_header("Vary", "Accept-Encoding")
+        if etag:
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -836,10 +1168,21 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ApiError(400, "Content-Length no válido")
+        if n < 0:
+            raise ApiError(400, "Content-Length no válido")
         if n > MAX_BODY:
-            raise ValueError("cuerpo demasiado grande")
-        return json.loads(self.rfile.read(n) or b"{}")
+            raise ApiError(413, "cuerpo demasiado grande")
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            raise ApiError(400, "el cuerpo no es JSON válido")
+        if not isinstance(body, dict):
+            raise ApiError(400, "el cuerpo debe ser un objeto JSON")
+        return body
 
     def _agent(self, sid):
         a = AGENTS.get(sid)
@@ -848,81 +1191,101 @@ class Handler(BaseHTTPRequestHandler):
         return a
 
     def do_GET(self):
+        self._guard(self._get)
+
+    def do_HEAD(self):
+        if self.path.split("?")[0].strip("/") == "app.ipa":
+            return self._guard(lambda: self._ipa(head=True))
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self):
+        self._guard(self._post)
+
+    def _get(self):
         parts = self.path.split("?")[0].strip("/").split("/")
         if parts == ["app.ipa"]:
             return self._ipa()
         if not self._auth():
             return
-        try:
-            if parts == ["api", "sessions"]:
-                return self._json(200, {"sessions": list_sessions(), "herdr": HERDR})
-            if parts == ["api", "models"]:
-                return self._json(200, {"models": models()})
-            if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "events":
-                a = self._agent(parts[2])
-                if a:
-                    self._events(a)
-                return
-            if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "entries":
-                path = session_path(parts[2])
-                if not path:
-                    return self._json(404, {"error": "sesión desconocida"})
-                return self._json(200, {"entries": tail_entries(path)})
-            if parts == ["api", "artifacts"]:
-                return self._json(200, {"artifacts": list_artifacts()})
-            if parts == ["api", "artifacts", "content"]:
-                q = parse_qs(self.path.partition("?")[2])
-                return self._reply(*artifact_content(q.get("session", [""])[0], q.get("path", [""])[0]))
-            if parts[:2] in (["api", "live"], ["api", "machines"]):
-                return self._reply(*get_live(parts))
-            self._json(404, {"error": "ruta desconocida"})
-        except Exception as e:
-            self._json(500, {"error": str(e)})
+        if parts == ["api", "sessions"]:
+            return self._json(200, {"sessions": list_sessions(), "herdr": HERDR})
+        if parts == ["api", "models"]:
+            return self._json(200, {"models": models()})
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "events":
+            a = self._agent(parts[2])
+            if a:
+                self._events(a)
+            return
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "entries":
+            path = session_path(parts[2])
+            if not path:
+                return self._json(404, {"error": "sesión desconocida"})
+            return self._json(200, {"entries": tail_entries(path)})
+        if parts == ["api", "artifacts"]:
+            return self._json(200, {"artifacts": list_artifacts()})
+        if parts == ["api", "artifacts", "content"]:
+            q = parse_qs(self.path.partition("?")[2])
+            return self._reply(*artifact_content(q.get("session", [""])[0], q.get("path", [""])[0]))
+        if parts[:2] in (["api", "live"], ["api", "machines"]):
+            return self._reply(*get_live(parts))
+        self._json(404, {"error": "ruta desconocida"})
 
-    def do_POST(self):
+    def _post(self):
         if not self._auth():
             return
         parts = self.path.split("?")[0].strip("/").split("/")
-        try:
-            body = self._body()
-            if parts[:2] in (["api", "live"], ["api", "presence"]):
-                return self._reply(*post_live(parts, body))
-            if parts == ["api", "sessions"]:
-                cwd = os.path.expanduser(body.get("cwd") or "~")
-                if not os.path.isdir(cwd):
-                    return self._json(400, {"error": f"no existe la carpeta {cwd}"})
-                return self._json(200, {"id": AGENTS.new(cwd).session_id})
-            if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
-                if parts[3] == "open":
-                    return self._reply(*open_session(parts[2]))
-                if parts[3] == "close":
-                    with AGENTS.lock:
-                        a = AGENTS.by_id.get(parts[2])
-                    if a:
-                        a.stop()
-                    return self._json(200, {})
-                if parts[3] == "rpc":
-                    a = self._agent(parts[2])
-                    if not a:
-                        return
-                    a.last_used = time.time()
-                    if body.get("type") == "extension_ui_response":
-                        a.pending_ui.pop(body.get("id"), None)
-                        a.send(body)
-                        return self._json(202, {})
-                    tail = body.pop("tail", None)  # extensión de la pasarela: solo los últimos N mensajes
-                    r = a.call(body, timeout=600)
-                    msgs = (r.get("data") or {}).get("messages") if body.get("type") == "get_messages" else None
-                    if tail and isinstance(msgs, list):
-                        r["data"] = {"messages": msgs[-int(tail):], "total": len(msgs)}
-                    return self._json(200, r)
-            self._json(404, {"error": "ruta desconocida"})
-        except Exception as e:
-            self._json(500, {"error": str(e)})
+        body = self._body()
+        if parts[:2] in (["api", "live"], ["api", "presence"]):
+            return self._reply(*post_live(parts, body))
+        if parts == ["api", "sessions"]:
+            cwd = body.get("cwd") or "~"
+            if not isinstance(cwd, str):
+                raise ApiError(400, "carpeta no válida")
+            cwd = os.path.expanduser(cwd)
+            if not os.path.isdir(cwd):
+                return self._json(400, {"error": f"no existe la carpeta {cwd}"})
+            return self._json(200, {"id": AGENTS.new(cwd).session_id})
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
+            if parts[3] == "open":
+                return self._reply(*open_session(parts[2]))
+            if parts[3] == "close":
+                with AGENTS.lock:
+                    a = AGENTS.by_id.get(parts[2])
+                if a:
+                    a.stop()
+                elif not session_path(parts[2]):
+                    return self._json(404, {"error": "conversación no encontrada"})
+                return self._json(200, {})
+            if parts[3] == "rpc":
+                a = self._agent(parts[2])
+                if not a:
+                    return
+                a.last_used = time.time()
+                if body.get("type") == "extension_ui_response":
+                    a.pending_ui.pop(body.get("id"), None)
+                    a.send(body)
+                    return self._json(202, {})
+                tail = body.pop("tail", None)  # extensión de la pasarela: solo los últimos N mensajes
+                if tail is not None:
+                    try:
+                        tail = int(tail)
+                    except (TypeError, ValueError):
+                        tail = 0
+                    if tail < 1:
+                        raise ApiError(400, "tail no válido")
+                r = a.call(body, timeout=600)
+                msgs = (r.get("data") or {}).get("messages") if body.get("type") == "get_messages" else None
+                if tail and isinstance(msgs, list):
+                    r["data"] = {"messages": msgs[-tail:], "total": len(msgs)}
+                return self._json(200, r)
+        self._json(404, {"error": "ruta desconocida"})
 
     def _events(self, a):
-        q = queue.Queue()
+        q = queue.Queue(maxsize=2000)  # si el cliente no lee, se le suelta (Agent._broadcast) en vez de acumular
         a.subs.add(q)
+        self.close_connection = True
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -932,36 +1295,75 @@ class Handler(BaseHTTPRequestHandler):
             for f in [hello, *list(a.pending_ui.values())]:
                 self.wfile.write(b"data: " + json.dumps(f).encode() + b"\n\n")
             self.wfile.flush()
-            while a.alive or not q.empty():
+            while (a.alive or not q.empty()) and q in a.subs:
                 try:
                     f = q.get(timeout=15)
                     self.wfile.write(b"data: " + json.dumps(f).encode() + b"\n\n")
                 except queue.Empty:
                     self.wfile.write(b": ping\n\n")
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except (ConnectionError, TimeoutError):
             pass
         finally:
             a.subs.discard(q)
             a.last_used = time.time()
 
-    def _ipa(self):
+    def _ipa(self, head=False):
         try:
-            data = open(IPA, "rb").read()
+            fh = open(IPA, "rb")
         except OSError:
+            if head:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             return self._json(404, {"error": "todavía no hay IPA"})
-        self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Disposition", 'attachment; filename="OmpMovil.ipa"')
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        with fh:
+            st = os.fstat(fh.fileno())
+            start, end = 0, st.st_size - 1
+            rng = self.headers.get("Range", "")
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())
+            if m and (m[1] or m[2]) and st.st_size:
+                if m[1]:
+                    start = int(m[1])
+                    end = min(int(m[2]), end) if m[2] else end
+                else:  # bytes=-N: los últimos N
+                    start = max(0, st.st_size - int(m[2]))
+                if start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{st.st_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                partial = True
+            else:
+                partial = False
+            n = end - start + 1 if st.st_size else 0
+            self.send_response(206 if partial else 200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="OmpMovil.ipa"')
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Last-Modified", formatdate(st.st_mtime, usegmt=True))
+            self.send_header("ETag", f'"{st.st_size:x}-{int(st.st_mtime):x}"')
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{st.st_size}")
+            self.send_header("Content-Length", str(n))
+            self.end_headers()
+            if head or not n:
+                return
+            fh.seek(start)
+            remaining = n
+            while remaining:
+                chunk = fh.read(min(1 << 20, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
 
 
 if __name__ == "__main__":
     threading.Thread(target=AGENTS.reap, daemon=True).start()
     threading.Thread(target=watch_loop, daemon=True).start()
-    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    srv.daemon_threads = True
+    srv = Server(("0.0.0.0", PORT), Handler)
     print(f"omp-movil escuchando en :{PORT}", flush=True)
     srv.serve_forever()

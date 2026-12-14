@@ -1,5 +1,9 @@
 import MarkdownUI
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// Por encima de este tamaño el detalle muestra solo el principio: un único `Text` gigante bloquea la interfaz.
+private let maxDetailChars = 200_000
 
 private func isMarkdown(_ lang: String?) -> Bool {
     guard let lang = lang?.lowercased() else { return false }
@@ -22,10 +26,6 @@ struct ArtifactsView: View {
     @State private var query = ""
     @State private var searching = false
     @State private var loading = false
-    @State private var text = ""
-    @State private var images: [Data] = []
-    @State private var sending = false
-    @State private var failure: String?
     @FocusState private var searchFocused: Bool
 
     private var filtered: [Artifact] {
@@ -35,6 +35,7 @@ struct ArtifactsView: View {
     }
 
     var body: some View {
+        let items = filtered
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Artefactos")
@@ -45,6 +46,14 @@ struct ArtifactsView: View {
                     .padding(.bottom, 12)
                     .accessibilityAddTraits(.isHeader)
                 if searching { searchField }
+                if !store.artifacts.isEmpty, store.artifactsError != nil {
+                    Label("No se ha podido actualizar", systemImage: "exclamationmark.circle")
+                        .font(.claude(size: 13))
+                        .foregroundStyle(Color.omp.texto2)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                        .accessibilityIdentifier("artifacts.refreshError")
+                }
                 if store.artifacts.isEmpty, let error = store.artifactsError {
                     errorView(error)
                 } else if !store.artifactsLoaded {
@@ -52,11 +61,11 @@ struct ArtifactsView: View {
                         .tint(.omp.acento)
                         .frame(maxWidth: .infinity, minHeight: 240)
                         .accessibilityLabel("Cargando artefactos")
-                } else if filtered.isEmpty {
+                } else if items.isEmpty {
                     emptyView
                 } else {
                     LazyVStack(spacing: 14) {
-                        ForEach(filtered) { a in
+                        ForEach(items) { a in
                             Button { store.open(.artifact(a)) } label: { ArtifactCard(artifact: a) }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("artifact.\(a.id)")
@@ -74,15 +83,8 @@ struct ArtifactsView: View {
         .ompScreen()
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaBar(edge: .top, spacing: 0) { topBar }
-        .safeAreaBar(edge: .bottom, spacing: 0) {
-            Composer(text: $text, images: $images, placeholder: "Crea algo", onSend: { Task { await send() } })
-        }
-        .alert("No se ha podido crear el chat", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-            Button("Vale", role: .cancel) {}
-        } message: {
-            Text(failure ?? "")
-        }
-        .sensoryFeedback(.error, trigger: failure)
+        .safeAreaBar(edge: .bottom, spacing: 0) { ArtifactsComposer() }
+        .sensoryFeedback(.error, trigger: store.artifactsError) { old, new in new != nil && !store.artifacts.isEmpty }
         // Al entrar en la pestaña se reintenta si la carga del arranque falló.
         .task(id: store.tab == .artifacts) {
             if !store.artifactsLoaded || store.artifactsError != nil { await store.refreshArtifacts() }
@@ -100,7 +102,7 @@ struct ArtifactsView: View {
                     Button {
                         withAnimation(.snappy) {
                             searching.toggle()
-                            if searching { searchFocused = true } else { query = ""; searchFocused = false }
+                            if !searching { query = ""; searchFocused = false }
                         }
                     } label: {
                         CIcon(.search, size: 20)
@@ -133,6 +135,15 @@ struct ArtifactsView: View {
     }
 
     private var searchField: some View {
+        GlassEffectContainer {
+            searchContent
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private var searchContent: some View {
         HStack(spacing: 8) {
             CIcon(.search, size: 18).foregroundStyle(Color.omp.texto2).accessibilityHidden(true)
             TextField("Buscar", text: $query)
@@ -140,6 +151,8 @@ struct ArtifactsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($searchFocused)
+                // Asignar el foco en la misma transacción que inserta el campo no llega a aplicarse.
+                .onAppear { searchFocused = true }
                 .accessibilityLabel("Buscar artefactos")
                 .accessibilityIdentifier("artifacts.search")
             if !query.isEmpty {
@@ -155,9 +168,6 @@ struct ArtifactsView: View {
         .padding(.trailing, query.isEmpty ? 14 : 0)
         .frame(minHeight: 48)
         .glassEffect(.regular, in: .capsule)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     private var emptyView: some View {
@@ -195,11 +205,14 @@ struct ArtifactsView: View {
                     loading = false
                 }
             } label: {
-                Text("Reintentar")
-                    .font(.claude(.body).weight(.semibold))
-                    .foregroundStyle(Color.omp.sobreAcento)
-                    .frame(maxWidth: .infinity, minHeight: 52)
-                    .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
+                HStack(spacing: 8) {
+                    if loading { ProgressView().tint(Color.omp.sobreAcento) }
+                    Text("Reintentar")
+                }
+                .font(.claude(.body).weight(.semibold))
+                .foregroundStyle(Color.omp.sobreAcento)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .disabled(loading)
@@ -211,36 +224,79 @@ struct ArtifactsView: View {
         .padding(.vertical, 60)
         .frame(maxWidth: .infinity)
     }
+}
 
+/// Compositor de la pestaña: con su propio estado para que teclear no recalcule la lista de tarjetas.
+private struct ArtifactsComposer: View {
+    @Environment(AppStore.self) private var store
+    @State private var text = ""
+    @State private var images: [Data] = []
+    @State private var sending = false
+    @State private var failure: String?
+
+    var body: some View {
+        Composer(text: $text, images: $images, placeholder: "Crea algo", sending: sending, onSend: { Task { await send() } })
+            .alert("No se ha podido crear el chat", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("Vale", role: .cancel) {}
+            } message: {
+                Text(failure ?? "")
+            }
+            .sensoryFeedback(.error, trigger: failure)
+    }
+
+    /// El borrador se vacía antes de esperar (lo que se escriba mientras tanto no se pierde) y vuelve si falla.
     @MainActor private func send() async {
         let draft = Draft(text: text, images: images)
         guard !draft.isEmpty, !sending else { return }
         sending = true
+        text = ""
+        images = []
         defer { sending = false }
         do {
             try await store.startChat(draft: draft)
-            text = ""
-            images = []
         } catch {
+            text = text.isEmpty ? draft.text : draft.text + "\n" + text
+            images = draft.images + images
             failure = error.localizedDescription
         }
     }
 }
 
 /// Extractos de contenido para las vistas previas: una petición por tarjeta, en memoria y acotada.
+/// Guarda también los ficheros sin contenido (404) para no volver a pedirlos cada vez que la tarjeta aparece.
 @MainActor private enum ArtifactPreviewCache {
-    private static var excerpts: [String: String] = [:]
+    private static var excerpts: [String: String?] = [:]
+    private static var order: [String] = []
     private static let maxFileSize = 512_000
     private static let maxChars = 600
     private static let maxEntries = 200
 
+    private static func cacheKey(_ a: Artifact) -> String { "\(a.id)|\(a.updated)" }
+
+    /// Respuesta inmediata si ya se conoce, para que la tarjeta no parpadee al volver a aparecer.
+    static func cached(_ a: Artifact) -> String? {
+        excerpts[cacheKey(a)] ?? nil
+    }
+
     static func excerpt(for a: Artifact, api: API) async -> String? {
-        let key = "\(a.id)|\(a.updated)"
-        if let hit = excerpts[key] { return hit }
-        guard a.size <= maxFileSize, let content = try? await api.artifact(a) else { return nil }
-        let text = String(content.content.prefix(maxChars))
-        if excerpts.count >= maxEntries { excerpts.removeAll() }
-        excerpts[key] = text
+        let key = cacheKey(a)
+        if let hit = excerpts[key] {
+            order.removeAll { $0 == key }
+            order.append(key)
+            return hit
+        }
+        guard a.size <= maxFileSize else { return nil }
+        let text: String?
+        do {
+            text = String(try await api.artifact(a).content.prefix(maxChars))
+        } catch let e as APIError where e.status == 404 {
+            text = nil
+        } catch {
+            return nil  // fallo pasajero: se vuelve a intentar la próxima vez
+        }
+        if excerpts.count >= maxEntries, !order.isEmpty { excerpts[order.removeFirst()] = nil }
+        excerpts[key] = .some(text)
+        order.append(key)
         return text
     }
 }
@@ -249,6 +305,11 @@ private struct ArtifactCard: View {
     let artifact: Artifact
     @Environment(AppStore.self) private var store
     @State private var excerpt: String?
+
+    init(artifact: Artifact) {
+        self.artifact = artifact
+        _excerpt = State(initialValue: ArtifactPreviewCache.cached(artifact))
+    }
 
     private var session: String { cleanTitle(artifact.sessionTitle ?? "") }
     private var date: String {
@@ -306,7 +367,28 @@ private struct ArtifactCard: View {
         }
         .frame(height: 180)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .task(id: artifact.id) { excerpt = await ArtifactPreviewCache.excerpt(for: artifact, api: store.api) }
+        .animation(.easeOut(duration: 0.2), value: excerpt)
+        // `updated` en la clave: si el agente reescribe el archivo, la vista previa se renueva.
+        .task(id: "\(artifact.id)|\(artifact.updated)") {
+            if let text = await ArtifactPreviewCache.excerpt(for: artifact, api: store.api), text != excerpt { excerpt = text }
+        }
+    }
+}
+
+/// Lo que se comparte: un archivo con su nombre (y como texto en los destinos que solo lo admiten).
+private struct ArtifactFile: Transferable {
+    let name: String
+    let content: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .data) { file in
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(file.name)
+            try Data(file.content.utf8).write(to: url)
+            return SentTransferredFile(url)
+        }
+        ProxyRepresentation(exporting: \.content)
     }
 }
 
@@ -316,23 +398,38 @@ struct ArtifactDetailView: View {
     let artifact: Artifact
     @Environment(AppStore.self) private var store
     @State private var content: ArtifactContent?
+    /// El texto que se pinta: el principio del archivo si es enorme.
+    @State private var shown = ""
+    @State private var truncated = false
     @State private var error: String?
     @State private var copied = 0
+    @State private var copiedFlash = false
 
     var body: some View {
         Group {
             if let content {
-                if isMarkdown(content.lang ?? artifact.lang) {
-                    ScrollView {
-                        Markdown(content.content)
-                            .markdownTheme(.omp)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 12)
+                VStack(spacing: 0) {
+                    if truncated {
+                        Text("Se muestra solo el principio del archivo. Compártelo para verlo entero.")
+                            .font(.claude(size: 13))
+                            .foregroundStyle(Color.omp.texto2)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 8)
+                            .accessibilityIdentifier("artifact.truncated")
                     }
-                } else {
-                    CodeText(text: content.content)
+                    if isMarkdown(content.lang ?? artifact.lang) {
+                        ScrollView {
+                            Markdown(shown)
+                                .markdownTheme(.omp)
+                                .textSelection(.enabled)
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        CodeText(text: shown)
+                    }
                 }
             } else if let error {
                 VStack(spacing: 12) {
@@ -367,11 +464,12 @@ struct ArtifactDetailView: View {
                         UIPasteboard.general.string = content.content
                         copied += 1
                     } label: {
-                        CIcon(.copy, size: 20).foregroundStyle(Color.omp.texto)
+                        CIcon(copiedFlash ? .check : .copy, size: 20).foregroundStyle(Color.omp.texto)
                     }
-                    .accessibilityLabel("Copiar")
+                    .accessibilityLabel(copiedFlash ? "Copiado" : "Copiar")
                     .accessibilityIdentifier("artifact.copy")
-                    ShareLink(item: content.content) {
+                    ShareLink(item: ArtifactFile(name: artifact.name, content: content.content),
+                              preview: SharePreview(artifact.name)) {
                         CIcon(.share, size: 20).foregroundStyle(Color.omp.texto)
                     }
                     .accessibilityLabel("Compartir")
@@ -380,8 +478,15 @@ struct ArtifactDetailView: View {
             }
         }
         .sensoryFeedback(.success, trigger: copied)
+        .animation(.snappy(duration: 0.2), value: copiedFlash)
         .safeAreaBar(edge: .bottom) { openButton }
         .task(id: artifact.id) { await load() }
+        .task(id: copied) {
+            guard copied > 0 else { return }
+            copiedFlash = true
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copiedFlash = false }
+        }
     }
 
     private var openButton: some View {
@@ -405,40 +510,62 @@ struct ArtifactDetailView: View {
     @MainActor private func load() async {
         error = nil
         do {
-            content = try await store.api.artifact(artifact)
-        } catch is CancellationError {
+            let loaded = try await store.api.artifact(artifact)
+            let big = loaded.content.utf8.count > maxDetailChars
+            shown = big ? String(loaded.content.prefix(maxDetailChars)) : loaded.content
+            truncated = big
+            content = loaded
         } catch {
+            // Salir de la pantalla cancela la petición: no es un fallo que enseñar.
+            if error.isCancellation { return }
             self.error = error.localizedDescription
         }
     }
 }
 
 /// Código en mono con números de línea tenues y desplazamiento en ambos ejes.
+/// Se parte en bloques de líneas dentro de un `LazyVStack`: solo se pintan los visibles.
 private struct CodeText: View {
-    let text: String
-
-    private var lines: Int {
-        var n = text.split(separator: "\n", omittingEmptySubsequences: false).count
-        if text.hasSuffix("\n") { n -= 1 }
-        return max(n, 1)
+    private struct Chunk: Identifiable {
+        let id: Int
+        let numbers: String
+        let code: String
     }
 
-    private var trimmed: String { text.hasSuffix("\n") ? String(text.dropLast()) : text }
+    private static let linesPerChunk = 150
+    private let chunks: [Chunk]
+
+    init(text: String) {
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        if text.hasSuffix("\n") { lines.removeLast() }
+        // Los números van rellenos con espacios (fuente mono) para alinearse igual en todos los bloques.
+        let width = String(max(lines.count, 1)).count
+        chunks = stride(from: 0, to: max(lines.count, 1), by: Self.linesPerChunk).map { start in
+            let slice = lines[start..<min(start + Self.linesPerChunk, lines.count)]
+            let numbers = (start + 1..<start + 1 + max(slice.count, 1)).map {
+                String(repeating: " ", count: width - String($0).count) + String($0)
+            }
+            return Chunk(id: start, numbers: numbers.joined(separator: "\n"), code: slice.joined(separator: "\n"))
+        }
+    }
 
     var body: some View {
         ScrollView([.horizontal, .vertical]) {
-            HStack(alignment: .top, spacing: 14) {
-                Text((1...lines).map(String.init).joined(separator: "\n"))
-                    .foregroundStyle(Color.omp.texto3)
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityHidden(true)
-                Text(trimmed)
-                    .foregroundStyle(Color.omp.texto)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("artifact.content")
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(chunks) { chunk in
+                    HStack(alignment: .top, spacing: 14) {
+                        Text(chunk.numbers)
+                            .foregroundStyle(Color.omp.texto3)
+                            .accessibilityHidden(true)
+                        Text(chunk.code)
+                            .foregroundStyle(Color.omp.texto)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("artifact.content")
+                    }
+                    .font(.claudeMono(.footnote))
+                    .fixedSize(horizontal: true, vertical: true)
+                }
             }
-            .font(.claudeMono(.footnote))
-            .fixedSize(horizontal: true, vertical: true)
             .padding(16)
         }
     }
