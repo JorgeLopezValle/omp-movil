@@ -11,6 +11,7 @@ struct ChatScreen: View {
     @State private var showModels = false
     @State private var closing = false
     @State private var draftSent = false  // el borrador inicial se manda una sola vez, aunque la vista reaparezca
+    @State private var draftShown = false  // y su burbuja optimista se pinta una sola vez
     @State private var aborting = false
     @State private var sendCount = 0
     @Environment(AppStore.self) private var store
@@ -67,6 +68,8 @@ struct ChatScreen: View {
                     Text(title)
                         .font(.claude(size: 17, weight: .semibold))
                         .foregroundStyle(Color.omp.texto)
+                        .contentTransition(.opacity)
+                        .animation(.easeInOut(duration: 0.2), value: title)
                     Text(subtitle)
                         .font(.claude(size: 14))
                         .foregroundStyle(Color.omp.texto3)
@@ -97,7 +100,14 @@ struct ChatScreen: View {
             Text(model.notice ?? "")
         }
         .task { if !store.artifactsLoaded { await store.refreshArtifacts() } }
-        .onAppear { if !closing { model.start() } }
+        .onAppear {
+            if !closing { model.start() }
+            // la burbuja del borrador sale desde el primer fotograma, sin esperar a la conexión
+            if !draftShown, !draftSent, let d = initialDraft, !d.isEmpty {
+                draftShown = true
+                model.addPending(d.text)
+            }
+        }
         .onDisappear {
             // un artefacto o una pantalla encima no cierra la conversación; salir de la pila sí
             guard !stillOpen else { return }
@@ -222,7 +232,9 @@ struct ChatScreen: View {
             toastBar
             queueView
             artifactsCapsule
-            Composer(text: $input, images: $images, placeholder: model.host == nil ? "Responde a Claude" : "Usa / para comandos", busy: model.busy,
+            Composer(text: $input, images: $images,
+                     placeholder: model.busy ? "Encola un mensaje" : (model.host == nil ? "Responde a Claude" : "Usa / para comandos"),
+                     busy: model.busy,
                      onSend: { send() },
                      onStop: { stop() })
             .codeStyle(model.host != nil)
@@ -403,6 +415,18 @@ private struct MessagesList: View {
     @State private var scrolling = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Entra el eco optimista: sube desde el compositor (el primero de la conversación, desde más abajo) y,
+    /// al llegar el real, se va sin transición para no duplicarse. Con Reduce Motion, solo opacidad.
+    private var pendingTransition: AnyTransition {
+        if reduceMotion { return .opacity }
+        return .asymmetric(insertion: .offset(y: model.messages.isEmpty ? 160 : 16).combined(with: .opacity), removal: .identity)
+    }
+
+    private var pendingAnimation: Animation {
+        if reduceMotion { return .easeOut(duration: 0.2) }
+        return model.messages.isEmpty ? .spring(duration: 0.3, bounce: 0) : .easeOut(duration: 0.28)
+    }
+
     var body: some View {
         let items = model.display
         ScrollViewReader { proxy in
@@ -422,13 +446,14 @@ private struct MessagesList: View {
                             row(m, index: index, isLast: index == items.count - 1)
                         }
                     }
+                    ForEach(model.pending) { m in
+                        MessageView(msg: m, tools: [:])
+                            .transition(pendingTransition)
+                    }
                     if model.busy && model.connected {
-                        SparkMark(size: 22, working: !reduceMotion)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("Trabajando")
-                            .accessibilityIdentifier("chat-working")
+                        StatusLine(activity: model.activity, start: model.turnStart)
                             .transition(.opacity)
-                    } else if !model.busy, items.last?.role == "assistant" {
+                    } else if !model.busy, model.host == nil, items.last?.role == "assistant" {
                         Text("Claude es una IA y puede cometer errores.")
                             .font(.claude(size: 13))
                             .foregroundStyle(Color.omp.texto3)
@@ -440,8 +465,10 @@ private struct MessagesList: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 .animation(.snappy, value: model.busy)
+                .animation(pendingAnimation, value: model.pending.count)
             }
             .defaultScrollAnchor(.bottom)
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollDismissesKeyboard(.interactively)
             .onScrollPhaseChange { _, new in scrolling = new != .idle }
             .onScrollGeometryChange(for: CGFloat.self) { g in
@@ -482,8 +509,14 @@ private struct MessagesList: View {
                 // un mensaje propio recién enviado lleva siempre al final
                 if atBottom || model.messages.last?.role == "user" {
                     atBottom = true
-                    settle(proxy)
+                    settle(proxy, animated: true)
                 }
+            }
+            .onChange(of: model.pending.count) {
+                // el eco optimista de un envío propio lleva al final; al quitarse no hace falta moverse
+                guard !model.pending.isEmpty else { return }
+                atBottom = true
+                settle(proxy, animated: true)
             }
             .onChange(of: model.messages.last?.blocks.last?.text.utf8.count) {
                 if atBottom { proxy.scrollTo("fondo", anchor: .bottom) }
@@ -494,10 +527,15 @@ private struct MessagesList: View {
 
     /// La LazyVStack estima alturas y, al medir el Markdown, el contenido encoge: un único scrollTo
     /// se quedaba pasado del final y abría con un hueco vacío bajo el último mensaje. Se repite tras medir.
-    private func settle(_ proxy: ScrollViewProxy) {
-        proxy.scrollTo("fondo", anchor: .bottom)
+    private func settle(_ proxy: ScrollViewProxy, animated: Bool = false) {
+        // con animación, las correcciones esperan a que termine para no cortarla
+        if animated && !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo("fondo", anchor: .bottom) }
+        } else {
+            proxy.scrollTo("fondo", anchor: .bottom)
+        }
         Task {
-            for ms in [120, 400] {
+            for ms in animated && !reduceMotion ? [400, 800] : [120, 400] {
                 try? await Task.sleep(for: .milliseconds(ms))
                 guard atBottom else { return }
                 proxy.scrollTo("fondo", anchor: .bottom)
@@ -517,13 +555,17 @@ private struct MessagesList: View {
     @ViewBuilder private func row(_ m: Msg, index: Int, isLast: Bool) -> some View {
         let finished = m.role == "assistant" && !(isLast && model.busy)
         let copyText = m.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n")
+        let live = m.role == "assistant" && isLast && model.busy
         VStack(alignment: .leading, spacing: 6) {
-            MessageView(msg: m, tools: tools(of: m)).equatable()
+            MessageView(msg: m, tools: tools(of: m), streaming: live && m.blocks.last?.kind == .text,
+                        start: live ? model.turnStart : nil).equatable()
             if finished && !copyText.isEmpty {
                 MessageActions(text: copyText, index: index)
                     .transition(.opacity)
             }
         }
+        // el eco real sustituye al optimista en el mismo sitio: sin fundido que lo delate
+        .transition(m.role == "user" ? .identity : .opacity)
     }
 }
 
@@ -637,6 +679,10 @@ struct MessageActions: View {
 struct MessageView: View, Equatable {
     let msg: Msg
     let tools: [String: ToolState]
+    /// El último bloque (de texto) se está escribiendo ahora mismo.
+    var streaming = false
+    /// Inicio del turno en curso, para el contador de la herramienta que corre.
+    var start: Date?
 
     /// Bloques seguidos de herramientas van juntos; el texto o razonamiento vacío (recién empezado) no se pinta.
     private var blockRuns: [Range<Int>] {
@@ -670,6 +716,7 @@ struct MessageView: View, Equatable {
                         }
                     }
                     .font(.claude(size: 17))
+                    .lineSpacing(1.5)
                     .foregroundStyle(Color.omp.texto)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
@@ -688,9 +735,10 @@ struct MessageView: View, Equatable {
                             let block = msg.blocks[index]
                             return ToolEntry(id: block.toolId ?? "\(msg.id)-\(index)", block: block,
                                              state: block.toolId.flatMap { tools[$0] })
-                        })
+                        }, start: start)
                     } else {
-                        BlockView(block: msg.blocks[run.lowerBound], tool: nil).equatable()
+                        BlockView(block: msg.blocks[run.lowerBound], tool: nil,
+                                  streaming: streaming && run.lowerBound == msg.blocks.count - 1).equatable()
                     }
                 }
                 if let error = msg.error {
@@ -722,15 +770,48 @@ struct MessageView: View, Equatable {
 struct BlockView: View, Equatable {
     let block: Block
     let tool: ToolState?
+    /// Texto que se está escribiendo: su último párrafo entra con fundido.
+    var streaming = false
+    var start: Date?
     @State private var thinkingExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static func == (l: BlockView, r: BlockView) -> Bool { l.block == r.block && l.tool == r.tool }
+    static func == (l: BlockView, r: BlockView) -> Bool {
+        l.block == r.block && l.tool == r.tool && l.streaming == r.streaming && l.start == r.start
+    }
+
+    /// Separa el último párrafo si es texto plano; con listas, tablas, citas, encabezados o código abierto
+    /// devuelve nil y el bloque se pinta entero, sin fundido.
+    private static func splitTail(_ text: String) -> (head: String, tail: String)? {
+        let s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cut = s.range(of: "\n\n", options: .backwards)
+        let head = cut.map { String(s[..<$0.lowerBound]) } ?? ""
+        let tail = cut.map { String(s[$0.upperBound...]) } ?? s
+        guard !tail.isEmpty, !tail.contains("```"), !tail.contains("~~~"),
+              head.components(separatedBy: "```").count % 2 == 1 else { return nil }
+        for line in tail.split(separator: "\n", omittingEmptySubsequences: true) {
+            guard let first = line.first, !first.isWhitespace, !"-*+>|#".contains(first) else { return nil }
+            if first.isNumber, line.drop(while: \.isNumber).first.map({ ".)".contains($0) }) == true { return nil }
+        }
+        return (head, tail)
+    }
 
     var body: some View {
         switch block.kind {
         case .text:
-            Markdown(block.text).markdownTheme(.omp).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if streaming, !reduceMotion, let (head, tail) = Self.splitTail(block.text) {
+                VStack(alignment: .leading, spacing: 16) {  // el margen entre párrafos del tema
+                    if !head.isEmpty {
+                        Markdown(head).markdownTheme(.omp).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    FadingParagraph(text: tail)
+                        .id(head.count)  // párrafo nuevo: el fundido empieza de cero
+                }
+            } else {
+                Markdown(block.text).markdownTheme(.omp).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         case .thinking:
             if !block.text.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -760,10 +841,25 @@ struct BlockView: View, Equatable {
                 }
             }
         case .tool:
-            ToolGroupView(entries: [ToolEntry(id: block.toolId ?? "tool", block: block, state: tool)])
+            ToolGroupView(entries: [ToolEntry(id: block.toolId ?? "tool", block: block, state: tool)], start: start)
         case .image:
             Base64Image(data: block.text)
         }
+    }
+}
+
+/// Último párrafo de una respuesta en curso: cada trozo nuevo se funde en ~0,6 s.
+private struct FadingParagraph: View {
+    let text: String
+    @State private var shown = 0.0
+
+    var body: some View {
+        Markdown(text).markdownTheme(.omp)
+            .textRenderer(TailFade(revealed: shown))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onChange(of: text, initial: true) {
+                withAnimation(.easeOut(duration: 0.6)) { shown = Double(plainCount(text)) }
+            }
     }
 }
 

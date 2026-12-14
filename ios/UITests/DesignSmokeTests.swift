@@ -107,14 +107,20 @@ final class DesignSmokeTests: XCTestCase {
         reveal(failed)
         shot("04-chat-trabajando")
         failed.tap()
+        // La salida vive en la hoja de detalle, que tapa el compositor: aquí no vale `clearOfBar`.
+        XCTAssertTrue(element("tool-detail-close").waitForExistence(timeout: 5))
+        XCTAssertTrue(element("tool-detail-copy-command").exists)
         let all = app.buttons["tool-show-full-salida"]
-        reveal(all, clearOfBar: true)
+        reveal(all)
+        shot("herramienta-detalle")
         all.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["full-output-close"].waitForExistence(timeout: 5))
         let output = app.descendants(matching: .any)["full-output-text"]
         XCTAssertTrue(output.label.contains("ÚLTIMA LÍNEA DE LA SALIDA"))
         shot("salida-completa")
-        app.buttons["Cerrar"].tap()
+        app.buttons["full-output-close"].tap()
+        element("tool-detail-close").tap()
+        XCTAssertTrue(element("tool-detail-close").waitForNonExistence(timeout: 5))
         let group = app.buttons["tools-group-one"]
         reveal(group, down: true)
         XCTAssertFalse(app.buttons["tool-one"].isHittable)
@@ -235,7 +241,8 @@ final class DesignSmokeTests: XCTestCase {
         row.tap()
         XCTAssertTrue(text("Respuesta guardada en el PC").waitForExistence(timeout: 10))
         // Las otras pestañas y la raíz de Code también tienen compositor; se elige el de la sesión.
-        let composer = app.textFields.matching(NSPredicate(format: "identifier == 'chat-input' AND placeholderValue == 'Usa / para comandos'")).firstMatch
+        // La sesión se une en reposo (la fila de la lista dice «Trabajando» pero el estado de Collab no hace streaming): «Usa / para comandos»; con trabajo en curso sería «Encola un mensaje».
+        let composer = app.textFields.matching(NSPredicate(format: "identifier == 'chat-input' AND placeholderValue IN {'Usa / para comandos', 'Encola un mensaje'}")).firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))

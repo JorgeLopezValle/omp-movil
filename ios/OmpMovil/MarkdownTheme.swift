@@ -19,19 +19,19 @@ extension Theme {
         .link { ForegroundColor(Color.omp.acento) }
         .heading1 { configuration in
             configuration.label
-                .relativeLineSpacing(.em(0.2))
+                .relativeLineSpacing(.em(0.1))
                 .markdownMargin(top: 22, bottom: 8)
                 .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1.3)) }
         }
         .heading2 { configuration in
             configuration.label
-                .relativeLineSpacing(.em(0.2))
+                .relativeLineSpacing(.em(0.1))
                 .markdownMargin(top: 20, bottom: 8)
                 .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1.18)) }
         }
         .heading3 { configuration in
             configuration.label
-                .relativeLineSpacing(.em(0.2))
+                .relativeLineSpacing(.em(0.1))
                 .markdownMargin(top: 16, bottom: 6)
                 .markdownTextStyle { FontWeight(.semibold); FontSize(.em(1.06)) }
         }
@@ -42,14 +42,14 @@ extension Theme {
         }
         .paragraph { configuration in
             configuration.label
-                .relativeLineSpacing(.em(0.3))
-                .markdownMargin(top: 0, bottom: 14)
+                .relativeLineSpacing(.em(0.1))
+                .markdownMargin(top: 0, bottom: 16)
         }
         .list { configuration in
             configuration.label.markdownMargin(top: 0, bottom: 6)
         }
         .listItem { configuration in
-            configuration.label.markdownMargin(top: .em(0.3))
+            configuration.label.markdownMargin(top: .em(0.4))
         }
         .blockquote { configuration in
             HStack(spacing: 14) {
@@ -57,7 +57,7 @@ extension Theme {
                 configuration.label.markdownTextStyle { ForegroundColor(Color.omp.texto2) }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .markdownMargin(top: 0, bottom: 14)
+            .markdownMargin(top: 0, bottom: 16)
         }
         .codeBlock { configuration in
             OmpCodeBlock(configuration: configuration)

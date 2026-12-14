@@ -27,14 +27,80 @@ struct ToolEntry: Identifiable {
         if state.running { return "En ejecución" }
         return state.isError ? "Con error" : "Correcta"
     }
+
+    /// Frase de la fila mientras corre («Ejecutando git status…»).
+    var runningLabel: String { label(["Ejecutando", "Leyendo", "Buscando", "Editando", "Consultando"]) }
+    /// Frase de la fila ya terminada («Ejecutó git status»).
+    var doneLabel: String { label(["Ejecutó", "Leyó", "Buscó", "Editó", "Consultó"]) }
+
+    /// La descripción de la herramienta si la trae; si no, «<verbo> <argumento principal>» (verbos: comando, lectura, búsqueda, edición, web).
+    private func label(_ verbs: [String]) -> String {
+        if let intent = block.intent, !intent.isEmpty { return intent }
+        let arg = block.args?["command"]?.stringValue ?? block.args?["path"]?.stringValue ?? block.args?["pattern"]?.stringValue ?? ""
+        let verb: String? = switch icon {
+        case .terminal: verbs[0]
+        case .file: verbs[1]
+        case .search: verbs[2]
+        case .pencil: verbs[3]
+        case .globe: verbs[4]
+        default: nil
+        }
+        let shown = icon == .file || icon == .pencil ? (arg as NSString).lastPathComponent : arg
+        return [verb ?? name, shown].filter { !$0.isEmpty }.joined(separator: " ")
+    }
 }
 
+/// Resumen en una frase de un grupo de herramientas («Ejecutó un comando, leyó 2 archivos»).
+private enum ToolGroupSummary {
+    static func text(_ entries: [ToolEntry]) -> String {
+        var order: [CI] = []
+        var counts: [CI: Int] = [:]
+        for entry in entries {
+            if counts[entry.icon] == nil { order.append(entry.icon) }
+            counts[entry.icon, default: 0] += 1
+        }
+        let text = order.map { phrase($0, counts[$0] ?? 0) }.joined(separator: ", ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    private static func phrase(_ icon: CI, _ n: Int) -> String {
+        let one = n == 1
+        switch icon {
+        case .terminal: return one ? "ejecutó un comando" : "ejecutó \(n) comandos"
+        case .file: return one ? "leyó un archivo" : "leyó \(n) archivos"
+        case .search: return one ? "buscó en un sitio" : "buscó en \(n) sitios"
+        case .pencil: return one ? "editó un archivo" : "editó \(n) archivos"
+        case .globe: return one ? "consultó una página" : "consultó \(n) páginas"
+        case .folder: return one ? "listó una carpeta" : "listó \(n) carpetas"
+        case .code: return one ? "lanzó una tarea" : "lanzó \(n) tareas"
+        case .check: return "actualizó la lista de tareas"
+        default: return one ? "usó una herramienta" : "usó \(n) herramientas"
+        }
+    }
+}
+
+/// `start`: inicio del turno en curso; alimenta el contador de la fila en marcha.
 struct ToolGroupView: View {
     let entries: [ToolEntry]
+    var start: Date?
     @State private var expanded = false
-    @State private var open: Set<String> = []  // filas desplegadas; viven aquí para no perderse al pasar de una herramienta a un grupo
+    // La hoja guarda id e índice para leer la herramienta actualizada (salida en vivo, fin de ejecución) en cada refresco.
+    // El id cambia cuando `toolcall_end` lo rellena o el mensaje `live-…` se sustituye: entonces cae al índice y, en último caso, a la última copia.
+    @State private var detailId: String?
+    @State private var detailIndex = 0
+    @State private var detailSnapshot: ToolEntry?
+    @State private var showDetail = false
+    @State private var detent = PresentationDetent.medium
 
-    private var running: Bool { entries.contains { $0.state?.running == true } }
+    /// En el grupo vivo, la última herramienta sin estado aún (argumentos llegando o reload en un comando largo) cuenta como en marcha.
+    private var liveId: String? { start == nil ? nil : entries.last(where: { $0.state == nil })?.id }
+    private func isRunning(_ entry: ToolEntry) -> Bool { entry.state?.running == true || entry.id == liveId }
+    private var detailEntry: ToolEntry? {
+        entries.first(where: { $0.id == detailId })
+            ?? (entries.indices.contains(detailIndex) ? entries[detailIndex] : detailSnapshot)
+    }
+
+    private var running: Bool { entries.contains(where: isRunning) }
     private var errors: Int { entries.filter { $0.state?.isError == true }.count }
     private var succeeded: Bool {
         entries.allSatisfy { entry in
@@ -43,47 +109,32 @@ struct ToolGroupView: View {
         }
     }
     private var visible: [ToolEntry] {
-        expanded || entries.count == 1 ? entries : entries.filter { $0.state?.running == true || $0.state?.isError == true }
+        expanded || entries.count == 1 ? entries : entries.filter { isRunning($0) || $0.state?.isError == true }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if entries.count > 1 {
                 Button { withAnimation(.snappy(duration: 0.3)) { expanded.toggle() } } label: {
-                    HStack(spacing: 10) {
-                        if running {
-                            ProgressView().controlSize(.small).frame(width: 20, height: 20)
-                        } else {
-                            CIcon(errors > 0 ? .xmark : .squares, size: 16)
-                                .foregroundStyle(errors > 0 ? Color.omp.error : Color.omp.texto3)
-                        }
-                        Text("\(entries.count) herramientas")
-                            .font(.claude(size: 15, weight: .medium))
+                    HStack(spacing: 8) {
+                        Text(ToolGroupSummary.text(entries))
+                            .font(.claude(size: 16))
                             .foregroundStyle(Color.omp.texto2)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         if errors > 0 {
                             Text("\(errors) con error")
-                                .font(.claude(size: 13))
+                                .font(.claude(size: 14))
                                 .foregroundStyle(Color.omp.error)
                                 .lineLimit(1)
-                        } else if !expanded {
-                            Text(entries.map(\.name).joined(separator: " · "))
-                                .font(.claude(size: 14))
-                                .foregroundStyle(Color.omp.texto3)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        if succeeded {
-                            CIcon(.check, size: 14)
-                                .foregroundStyle(Color.omp.exito)
+                                .fixedSize()
                         }
                         CIcon(.chevronRight, size: 12, weight: .semibold)
                             .foregroundStyle(Color.omp.texto3)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .fixedSize()
                     }
-                    .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(Color.omp.superficie, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -93,18 +144,25 @@ struct ToolGroupView: View {
                 .accessibilityIdentifier("tools-group-\(entries.first?.id ?? "empty")")
             }
             ForEach(visible) { entry in
-                ToolRow(entry: entry, expanded: Binding(
-                    get: { open.contains(entry.id) },
-                    set: { if $0 { open.insert(entry.id) } else { open.remove(entry.id) } }
-                ))
-                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                ToolRow(entry: entry, start: start, live: entry.id == liveId) {
+                    detailId = entry.id
+                    detailIndex = entries.firstIndex(where: { $0.id == entry.id }) ?? 0
+                    detailSnapshot = entry
+                    detent = entry.state?.isError == true ? .large : .medium
+                    showDetail = true
+                }
+                .transition(.opacity)
             }
         }
         .animation(.snappy(duration: 0.3), value: expanded)
         .animation(.snappy(duration: 0.3), value: visible.map(\.id))
-        .onChange(of: entries.count) { old, new in
-            // la herramienta suelta que se estaba mirando no desaparece al convertirse en grupo
-            if old == 1, new > 1, !open.isEmpty { expanded = true }
+        .sheet(isPresented: $showDetail) {
+            if let entry = detailEntry {
+                ToolDetailSheet(entry: entry)
+                    .ompSheet(glass: true)
+                    .presentationBackground(Color.omp.elevada)
+                    .presentationDetents([.medium, .large], selection: $detent)
+            }
         }
     }
 
@@ -118,90 +176,111 @@ struct ToolGroupView: View {
     }
 }
 
-/// Fila compacta de una herramienta: icono, nombre y resumen de una línea; al tocarla se despliega en una tarjeta.
+/// Fila plana de una herramienta; al tocarla se abre su hoja de detalle. Solo un error conserva recuadro (y su salida a la vista).
 private struct ToolRow: View {
     let entry: ToolEntry
-    @Binding var expanded: Bool
+    let start: Date?
+    /// Herramienta viva que todavía no tiene estado: se pinta en marcha.
+    let live: Bool
+    let onOpen: () -> Void
 
     private var failed: Bool { entry.state?.isError == true }
+    private var running: Bool { live || entry.state?.running == true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.snappy(duration: 0.3)) { expanded.toggle() } } label: {
-                HStack(spacing: 10) {
-                    statusIcon.frame(width: 20, height: 20)
-                    Text(entry.name)
-                        .font(.claude(size: 15, weight: .medium))
-                        .foregroundStyle(failed ? Color.omp.error : Color.omp.texto2)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    if let summary = entry.summary {
-                        Text(summary)
-                            .font(.claude(size: 15))
-                            .foregroundStyle(Color.omp.texto3)
+            Button(action: onOpen) {
+                HStack(spacing: 12) {
+                    if running { ThinkingDots(color: Color.omp.marca).frame(width: 24, height: 24) }
+                    HStack(spacing: 8) {
+                        Text(running ? entry.runningLabel : entry.doneLabel)
+                            .font(.claude(size: 16))
+                            .foregroundStyle(failed ? Color.omp.error : Color.omp.texto2)
                             .lineLimit(1)
                             .truncationMode(.tail)
+                            .shimmer(running)
+                        if running, let start {
+                            TurnClock(start: start)
+                                .font(.claude(size: 15))
+                                .foregroundStyle(Color.omp.texto3)
+                                .fixedSize()
+                        }
+                        CIcon(.chevronRight, size: 12, weight: .semibold)
+                            .foregroundStyle(Color.omp.texto3)
+                            .fixedSize()
                     }
-                    Spacer(minLength: 0)
-                    CIcon(.chevronRight, size: 12, weight: .semibold)
-                        .foregroundStyle(Color.omp.texto3)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
-                .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(entry.name), \(entry.summary ?? "Herramienta")")
-            .accessibilityValue("\(entry.status), \(expanded ? "desplegada" : "plegada")")
-            .accessibilityHint("Mostrar u ocultar argumentos y salida")
+            .accessibilityValue(entry.status)
+            .accessibilityHint("Mostrar argumentos y salida")
             .accessibilityIdentifier("tool-\(entry.id)")
-            if expanded {
-                VStack(alignment: .leading, spacing: 12) {
-                    ToolTextPreview(title: "Argumentos", text: entry.block.args?.pretty ?? entry.block.text)
-                    if let state = entry.state {
-                        if !state.output.isEmpty {
-                            ToolTextPreview(title: "Salida", text: state.output, isError: state.isError)
-                        } else {
-                            Text(state.running ? "Esperando salida…" : "Sin salida")
-                                .font(.claude(.footnote))
-                                .foregroundStyle(Color.omp.texto3)
-                        }
-                    } else {
-                        Text("Sin resultado disponible")
-                            .font(.claude(.footnote))
-                            .foregroundStyle(Color.omp.texto3)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 12)
-                .transition(.opacity)
-            } else if failed, let output = entry.state?.output, !output.isEmpty {
-                // Los errores se ven sin desplegar.
+            if failed, let output = entry.state?.output, !output.isEmpty {
                 Text(output)
                     .font(.claudeMono(size: 12))
                     .foregroundStyle(Color.omp.error)
                     .lineLimit(3)
-                    .padding(.leading, 42)
-                    .padding(.trailing, 12)
                     .padding(.bottom, 10)
             }
         }
-        .background(
-            expanded ? Color.omp.superficie : (failed ? Color.omp.error.opacity(0.08) : Color.omp.superficie.opacity(0.7)),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, failed ? 12 : 0)
+        .background(Color.omp.error.opacity(failed ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// Hoja de detalle: descripción, comando (o argumentos) y salida, que sigue en vivo mientras la herramienta corre.
+private struct ToolDetailSheet: View {
+    let entry: ToolEntry
+    @Environment(\.dismiss) private var dismiss
+
+    private var title: String { entry.name.prefix(1).uppercased() + entry.name.dropFirst() }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Text(title)
+                    .font(.claude(size: 17, weight: .semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 60)
+                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    GlassIconButton(icon: .xmark, label: "Cerrar detalle", id: "tool-detail-close") { dismiss() }
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 14)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let intent = entry.block.intent, !intent.isEmpty {
+                        Text(intent)
+                            .font(.claude(size: 17, weight: .medium))
+                            .padding(.bottom, 8)
+                    }
+                    if let command = entry.block.args?["command"]?.stringValue, !command.isEmpty {
+                        ToolTextPreview(title: "Comando", text: command, mono: 13, copyId: "tool-detail-copy-command")
+                    } else if !argsText.isEmpty {
+                        ToolTextPreview(title: "Argumentos", text: argsText, mono: 13)
+                    }
+                    ToolTextPreview(title: "Salida", text: entry.state?.output ?? "", isError: entry.state?.isError == true,
+                                    placeholder: placeholder, mono: 12, copyId: "tool-detail-copy-output")
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 
-    @ViewBuilder private var statusIcon: some View {
-        if let state = entry.state, state.running {
-            ProgressView().controlSize(.small).tint(Color.omp.texto2)
-        } else if failed {
-            CIcon(.xmark, size: 16, weight: .semibold).foregroundStyle(Color.omp.error)
-        } else {
-            CIcon(entry.icon, size: 16).foregroundStyle(Color.omp.texto3)
-        }
+    private var argsText: String { entry.block.args?.pretty ?? entry.block.text }
+
+    private var placeholder: String {
+        guard let state = entry.state else { return "Sin resultado disponible" }
+        return state.running ? "Ejecutando…" : "Sin salida"
     }
 }
 
@@ -209,34 +288,66 @@ private struct ToolTextPreview: View {
     let title: String
     let text: String
     var isError = false
+    var placeholder = ""
+    var mono: CGFloat = 12
+    var copyId: String?
     @State private var showFull = false
+    @State private var copied = false
     private let head: String     // las 12 primeras líneas
     private let lineCount: Int
 
     /// Se corta una sola vez: la salida de una herramienta en marcha puede ser enorme.
-    init(title: String, text: String, isError: Bool = false) {
+    init(title: String, text: String, isError: Bool = false, placeholder: String = "", mono: CGFloat = 12, copyId: String? = nil) {
         self.title = title
         self.text = text
         self.isError = isError
+        self.placeholder = placeholder
+        self.mono = mono
+        self.copyId = copyId
         head = text.split(separator: "\n", maxSplits: 12, omittingEmptySubsequences: false).prefix(12).joined(separator: "\n")
         lineCount = text.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.claude(size: 13, weight: .medium))
-                .foregroundStyle(Color.omp.texto3)
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(head)
-                    .font(.claudeMono(size: 12))
-                    .foregroundStyle(isError ? Color.omp.error : Color.omp.texto2)
-                    .fixedSize(horizontal: true, vertical: true)
-                    .textSelection(.enabled)
-                    .padding(12)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Text(title)
+                    .font(.claude(size: 15))
+                    .foregroundStyle(Color.omp.texto2)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if let copyId, !text.isEmpty {
+                    Button {
+                        UIPasteboard.general.string = text
+                        copied = true
+                    } label: {
+                        CIcon(copied ? .check : .copy, size: 18)
+                            .foregroundStyle(copied ? Color.omp.exito : Color.omp.texto3)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(copied ? "Copiado" : "Copiar \(title.lowercased())")
+                    .accessibilityIdentifier(copyId)
+                }
             }
+            .frame(minHeight: 44)
+            Group {
+                if text.isEmpty {
+                    Text(placeholder)
+                        .font(.claude(size: 16))
+                        .foregroundStyle(Color.omp.texto2)
+                } else {
+                    Text(head)
+                        .font(.claudeMono(size: mono))
+                        .foregroundStyle(isError ? Color.omp.error : Color.omp.texto)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.omp.codigoFondo, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Color.omp.codigoFondo, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             if lineCount > 12 {
                 Button { showFull = true } label: {
                     Text("Ver todo (\(lineCount) líneas)")
@@ -253,6 +364,11 @@ private struct ToolTextPreview: View {
         .fullScreenCover(isPresented: $showFull) {
             ToolFullOutput(title: title, text: text)
                 .ompSheet()
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
         }
     }
 }

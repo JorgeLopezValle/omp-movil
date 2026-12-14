@@ -168,9 +168,27 @@ struct Composer<Extra: View>: View {
 
     @ViewBuilder private var trailing: some View {
         if shouldStop {
-            circleButton(icon: .stopFill, fill: Color.omp.texto, glyph: Color.omp.fondo, label: "Detener", id: "chat-stop") {
-                sentCount += 1
-                onStop?()
+            if code {
+                // Code oficial: el micro sigue y el stop es un círculo gris con cuadrado claro.
+                HStack(spacing: 0) {
+                    circleButton(icon: .mic,
+                                 fill: dictation.listening ? Color.omp.marca : Color.omp.texto.opacity(0.07),
+                                 glyph: dictation.listening ? .white : Color.omp.texto,
+                                 label: dictation.listening ? "Dejar de escuchar" : "Dictar", id: "chat-mic") {
+                        toggleDictation(send: false)
+                    }
+                    circleButton(icon: .stopFill, fill: Color.omp.texto.opacity(0.07), glyph: Color.omp.texto,
+                                 label: "Detener", id: "chat-stop") {
+                        sentCount += 1
+                        onStop?()
+                    }
+                }
+                .transition(.scale.combined(with: .opacity))
+            } else {
+                circleButton(icon: .stopFill, fill: Color.omp.texto, glyph: Color.omp.fondo, label: "Detener", id: "chat-stop") {
+                    sentCount += 1
+                    onStop?()
+                }
             }
         } else if sending {
             circleButton(icon: .arrowUp, fill: Color.omp.marca, glyph: .white, label: "Enviando", id: "chat-send", spinner: true) {}
@@ -183,7 +201,7 @@ struct Composer<Extra: View>: View {
         } else if code {
             // Code oficial: micro en círculo gris y enviar apagado hasta que haya texto.
             HStack(spacing: 0) {
-                circleButton(icon: dictation.listening ? .stopFill : .mic,
+                circleButton(icon: .mic,
                              fill: dictation.listening ? Color.omp.marca : Color.omp.texto.opacity(0.07),
                              glyph: dictation.listening ? .white : Color.omp.texto,
                              label: dictation.listening ? "Dejar de escuchar" : "Dictar", id: "chat-mic") {

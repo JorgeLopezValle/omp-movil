@@ -9,6 +9,16 @@ struct Block: Equatable {
     var name: String?
     var args: JSON?
     var intent: String?
+    var startedAt: Date?   // razonamiento: primer instante visto en vivo (nil en el historial)
+    var endedAt: Date?     // razonamiento: cierre visto en vivo
+}
+
+/// En qué está el turno en curso; lo pinta `StatusLine`.
+enum TurnActivity: Equatable {
+    case starting                     // turno en marcha sin nada que pintar todavía
+    case thinking                     // razonamiento sin cerrar
+    case tool(String)                 // toolId de una herramienta sin terminar ("" si aún no tiene id)
+    case answering(thought: Int?)     // texto en curso o entre herramientas; segundos pensados del último razonamiento
 }
 
 struct Msg: Identifiable, Equatable {
@@ -59,7 +69,13 @@ final class ChatModel {
     private(set) var display: [Msg] = []
     @ObservationIgnored private var patching = false
     var tools: [String: ToolState] = [:]
-    var busy = false
+    var busy = false {
+        didSet { if oldValue && !busy { turnStart = nil } }
+    }
+    /// Inicio del turno en curso (al enviar o al ver `agent_start`); nil si no hay turno o nos unimos a mitad.
+    var turnStart: Date?
+    /// Ecos optimistas de lo que acabo de enviar; se quitan al llegar el eco real, al fallar el envío o a los 8 s de haber conexión.
+    var pending: [Msg] = []
     var connected = false {
         didSet { if connected { hasConnected = true; failure = nil } }
     }
@@ -93,6 +109,80 @@ final class ChatModel {
         self.host = host
     }
 
+    /// Estado del turno derivado de la última respuesta y de las herramientas.
+    var activity: TurnActivity {
+        guard let row = display.last, row.role == "assistant" else { return .starting }
+        var hadTools = false
+        for b in row.blocks.reversed() {
+            switch b.kind {
+            case .tool:
+                if b.toolId.flatMap({ tools[$0] })?.running ?? true { return .tool(b.toolId ?? "") }
+                hadTools = true
+            case .image:
+                return .answering(thought: Self.thoughtSeconds(row.blocks))
+            case .text:
+                if !b.text.isEmpty { return .answering(thought: Self.thoughtSeconds(row.blocks)) }
+            case .thinking:
+                if !hadTools && b.endedAt == nil { return .thinking }
+                return .answering(thought: Self.thoughtSeconds(row.blocks))
+            }
+        }
+        return hadTools ? .answering(thought: nil) : .starting
+    }
+
+    private static func thoughtSeconds(_ blocks: [Block]) -> Int? {
+        guard let b = blocks.last(where: { $0.kind == .thinking }), let s = b.startedAt, let e = b.endedAt else { return nil }
+        return max(1, Int(e.timeIntervalSince(s).rounded()))
+    }
+
+    /// Texto de un mensaje de usuario tal como se compara el eco con su pending.
+    private static func plain(_ m: Msg) -> String {
+        m.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Pinta ya lo que se acaba de enviar. Idempotente por texto (el borrador inicial lo añade `ChatScreen` y luego `send` lo repite);
+    /// no hace nada con texto vacío ni con `/comandos` (Collab puede no devolver eco).
+    func addPending(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !t.hasPrefix("/"), !pending.contains(where: { Self.plain($0) == t }) else { return }
+        let msg = Msg(id: "pending-\(UUID().uuidString)", ts: Date().timeIntervalSince1970 * 1000, role: "user",
+                      blocks: [Block(kind: .text, text: text)], error: nil)
+        pending.append(msg)
+        Task { [weak self] in
+            // la caducidad cuenta desde que hay conexión: si conectar tarda, la burbuja no se va antes de poder enviarse
+            while let self, !self.connected, self.pending.contains(where: { $0.id == msg.id }) {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            try? await Task.sleep(for: .seconds(8))
+            self?.pending.removeAll { $0.id == msg.id }
+        }
+    }
+
+    /// Tras sustituir `messages` por una recarga: quita los pendings cuyo texto ya viene como mensaje de usuario.
+    private func dropEchoedPending() {
+        guard !pending.isEmpty else { return }
+        pending.removeAll { p in
+            let t = Self.plain(p)
+            return messages.contains { $0.role == "user" && $0.ts >= p.ts - 10_000 && Self.plain($0) == t }
+        }
+    }
+
+    /// Quita el pending que corresponde a este texto (eco real llegado o envío fallido).
+    private func dropPending(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let i = pending.firstIndex(where: { Self.plain($0) == t }) { pending.remove(at: i) }
+    }
+
+    /// Los bloques de razonamiento sustituidos por el mensaje completo conservan su cronometraje.
+    private static func carryTimes(_ blocks: [Block], from old: [Block]) -> [Block] {
+        var blocks = blocks
+        for i in blocks.indices where i < old.count && blocks[i].kind == .thinking && old[i].kind == .thinking {
+            blocks[i].startedAt = old[i].startedAt
+            blocks[i].endedAt = old[i].endedAt
+        }
+        return blocks
+    }
+
     private static func merged(_ messages: [Msg]) -> [Msg] {
         var result: [Msg] = []
         for message in messages {
@@ -115,6 +205,7 @@ final class ChatModel {
         var tl: [String: ToolState] = [:]
         for e in list { ingestEntry(e, into: &msgs, tools: &tl) }
         messages = msgs
+        dropEchoedPending()
         tools = tl
     }
 
@@ -240,6 +331,7 @@ final class ChatModel {
             msgs += messages.filter { !known.contains($0.id) && $0.ts > lastTs }  // llegados durante la carga
             hiddenCount = max(0, (d["total"]?.intValue ?? list.count) - list.count)
             messages = msgs
+            dropEchoedPending()
             tools = tl
             await refreshState()
         } catch {
@@ -281,11 +373,20 @@ final class ChatModel {
             let id = ingest(m, into: &msgs, tools: &tl)
             if let mid = f["messageId"]?.stringValue, let id {
                 // el mensaje que se empezó a pintar sin ver su inicio (ver applyDelta) cede su sitio al real
-                if let old = liveKeys[mid], old != id, old.hasPrefix("live-") { msgs.removeAll { $0.id == old } }
+                if let old = liveKeys[mid], old != id, old.hasPrefix("live-") {
+                    if let o = msgs.first(where: { $0.id == old }), let n = msgs.firstIndex(where: { $0.id == id }) {
+                        msgs[n].blocks = Self.carryTimes(msgs[n].blocks, from: o.blocks)
+                    }
+                    msgs.removeAll { $0.id == old }
+                }
                 liveKeys[mid] = id
             }
+            // el eco real sustituye a su pending en el mismo cambio, sin parpadeo
+            var echo: Msg?
+            if let id, !messages.contains(where: { $0.id == id }) { echo = msgs.first { $0.id == id } }
             messages = msgs
             tools = tl
+            if let echo, echo.role == "user" { dropPending(Self.plain(echo)) }
         case "message_update":
             applyDelta(f)
         case "tool_execution_start":
@@ -300,6 +401,7 @@ final class ChatModel {
             }
         case "agent_start":
             busy = true
+            if turnStart == nil { turnStart = Date() }
         case "agent_end":
             if isCollab { busy = false }  // en Collab no hay session_settled; `state` lo confirma
         case "session_settled":
@@ -368,9 +470,11 @@ final class ChatModel {
             guard let e = f["entry"] else { return }
             var msgs = messages
             var tl = tools
+            let before = msgs.count
             ingestEntry(e, into: &msgs, tools: &tl)
             messages = msgs
             tools = tl
+            if msgs.count > before, let last = msgs.last, last.role == "user" { dropPending(Self.plain(last)) }
         case "event":
             if let e = f["event"] { handle(e) }
         case "state":
@@ -435,6 +539,7 @@ final class ChatModel {
         hiddenCount = max(0, msgs.count - 200)
         if hiddenCount > 0 { msgs.removeFirst(hiddenCount) }
         messages = msgs
+        dropEchoedPending()
         tools = tl
         connected = true
     }
@@ -489,8 +594,13 @@ final class ChatModel {
             $0.role == "user" && abs($0.ts - ts) < 10_000 && $0.blocks.first?.text == blocks.first?.text
         }) { id = old.id }
         let err = m["stopReason"]?.stringValue == "aborted" ? "Interrumpido" : m["errorMessage"]?.stringValue
-        let msg = Msg(id: id, ts: ts, role: role, blocks: blocks, error: err)
-        if let i = msgs.lastIndex(where: { $0.id == id }) { msgs[i] = msg } else { msgs.append(msg) }
+        var msg = Msg(id: id, ts: ts, role: role, blocks: blocks, error: err)
+        if let i = msgs.lastIndex(where: { $0.id == id }) {
+            msg.blocks = Self.carryTimes(msg.blocks, from: msgs[i].blocks)
+            msgs[i] = msg
+        } else {
+            msgs.append(msg)
+        }
         return id
     }
 
@@ -541,6 +651,10 @@ final class ChatModel {
         default:
             break
         }
+        if kind == .thinking {
+            if messages[i].blocks[ci].startedAt == nil { messages[i].blocks[ci].startedAt = Date() }
+            if type == "thinking_end" { messages[i].blocks[ci].endedAt = Date() }
+        }
         patching = false
         patchDisplay(i)
     }
@@ -573,6 +687,21 @@ final class ChatModel {
     /// Devuelve false si no salió, para que quien llama devuelva el texto y las fotos al compositor.
     @discardableResult
     func send(_ text: String, images: [Data]) async -> Bool {
+        // un mensaje en plena ejecución va a la cola (`queued`): ni eco optimista ni reloj nuevo
+        let startsTurn = !busy
+        if startsTurn {
+            addPending(text)
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/") { turnStart = Date() }
+        }
+        let sent = await deliver(text, images: images)
+        if !sent, startsTurn {
+            dropPending(text)
+            if !busy { turnStart = nil }
+        }
+        return sent
+    }
+
+    private func deliver(_ text: String, images: [Data]) async -> Bool {
         if isCollab {
             var frame: [String: JSON] = ["t": "prompt", "text": .string(text)]
             if !images.isEmpty {
