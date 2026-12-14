@@ -55,9 +55,10 @@ final class DesignSmokeTests: XCTestCase {
         XCTAssertTrue(element("live.machine.servidor").waitForExistence(timeout: 10))
     }
 
-    private func reveal(_ element: XCUIElement, down: Bool = false) {
+    private func reveal(_ element: XCUIElement, down: Bool = false, clearOfBar: Bool = false) {
         func visible() -> Bool {
             guard element.exists && element.isHittable else { return false }
+            guard clearOfBar else { return true }
             let bar = ["chat-queue", "chat-input"]
                 .map { app.descendants(matching: .any)[$0].firstMatch }
                 .filter { $0.exists }
@@ -107,7 +108,7 @@ final class DesignSmokeTests: XCTestCase {
         shot("04-chat-trabajando")
         failed.tap()
         let all = app.buttons["tool-show-full-salida"]
-        reveal(all)
+        reveal(all, clearOfBar: true)
         all.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["full-output-close"].waitForExistence(timeout: 5))
         let output = app.descendants(matching: .any)["full-output-text"]
