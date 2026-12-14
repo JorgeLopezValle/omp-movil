@@ -320,9 +320,16 @@ def _slim(e):
         for k in _HEAVY:
             m.pop(k, None)
         if isinstance(m.get("content"), list):
-            for c in m["content"]:
-                if isinstance(c, dict) and c.get("type") == "image":
-                    _resolve_blob(c)
+            if m.get("role") == "toolResult":  # la app no dibuja sus imágenes: fuera, solo queda el texto
+                m["content"] = [c for c in m["content"] if not (isinstance(c, dict) and c.get("type") == "image")]
+            else:
+                for c in m["content"]:
+                    if isinstance(c, dict) and c.get("type") == "image":
+                        _resolve_blob(c)
+    elif isinstance(e.get("content"), list):  # collab-prompt: las imágenes van a nivel de entrada
+        for c in e["content"]:
+            if isinstance(c, dict) and c.get("type") == "image":
+                _resolve_blob(c)
     return e
 
 

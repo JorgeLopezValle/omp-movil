@@ -511,7 +511,7 @@ struct ArtifactDetailView: View {
         error = nil
         do {
             let loaded = try await store.api.artifact(artifact)
-            let big = loaded.content.utf8.count > maxDetailChars
+            let big = loaded.content.count > maxDetailChars
             shown = big ? String(loaded.content.prefix(maxDetailChars)) : loaded.content
             truncated = big
             content = loaded
@@ -568,5 +568,7 @@ private struct CodeText: View {
             }
             .padding(16)
         }
+        // Un fichero corto, si no, queda centrado en vertical en mitad de la pantalla.
+        .defaultScrollAnchor(.topLeading)
     }
 }
