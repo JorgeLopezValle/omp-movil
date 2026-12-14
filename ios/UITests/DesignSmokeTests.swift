@@ -56,11 +56,20 @@ final class DesignSmokeTests: XCTestCase {
     }
 
     private func reveal(_ element: XCUIElement, down: Bool = false) {
+        func visible() -> Bool {
+            guard element.exists && element.isHittable else { return false }
+            let bar = ["chat-queue", "chat-input"]
+                .map { app.descendants(matching: .any)[$0].firstMatch }
+                .filter { $0.exists }
+                .map { $0.frame.minY }
+                .min() ?? .infinity
+            return element.frame.maxY <= bar
+        }
         for _ in 0..<8 {
-            if element.exists && element.isHittable { return }
+            if visible() { return }
             if down { app.swipeDown() } else { app.swipeUp() }
         }
-        XCTAssertTrue(element.isHittable, "No se encontró un control visible: \(element)")
+        XCTAssertTrue(visible(), "No se encontró un control visible: \(element)")
     }
 
     func testListSearchAndLightAppearance() {
