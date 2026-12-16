@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct OmpMovilApp: App {
+    init() { Notifier.shared.setUp() }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -109,8 +111,11 @@ struct MainView: View {
         .environment(store)
         .task { await store.refreshArtifacts() }
         .task(id: phase) {
-            guard phase == .active else { return }
-            await store.poll()
+            switch phase {
+            case .active: await store.poll()
+            case .background: await store.pollInBackground()
+            default: return
+            }
         }
         .onOpenURL { store.handle($0) }
     }

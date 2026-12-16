@@ -15,11 +15,10 @@ API (todas con `Authorization: Bearer <token>` salvo /app.ipa):
   POST /api/live/<m>/<id>/command    {"text": "/switch modelo[:nivel]" | "/compact"} en un terminal propio (204)
   POST /api/live/<m>/<id>/close      cierra un host abierto por la pasarela (204)
   GET  /api/machines/<m>/dirs        carpetas recientes de esa máquina
-  POST /api/presence {"key"}         la app tiene ese chat abierto: sin avisos 45 s (204)
   GET  /app.ipa                      última IPA sin firmar
 
 Entorno: OMP_MOVIL_MACHINES=servidor=local,P1=pc (nombre=local | alias ssh);
-HA_URL, HA_TOKEN, HA_NOTIFY para avisar al iPhone vía Home Assistant; HC_BIN (cliente de Herdr).
+HC_BIN (cliente de Herdr). Los avisos de «ha terminado» los pone la propia app.
 """
 import base64
 import glob
@@ -37,7 +36,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from email.utils import formatdate
@@ -53,11 +51,6 @@ BLOBS = os.path.realpath(os.path.expanduser(os.environ.get("OMP_BLOBS", "~/.omp/
 IDLE_SECS = int(os.environ.get("OMP_MOVIL_IDLE", "900"))
 MAX_BODY = 32 << 20  # imágenes en base64 incluidas
 MACHINES = dict(p.split("=", 1) for p in os.environ.get("OMP_MOVIL_MACHINES", "servidor=local").split(",") if "=" in p)
-HA_URL = os.environ.get("HA_URL", "http://127.0.0.1:8123").rstrip("/")
-HA_TOKEN = os.environ.get("HA_TOKEN", "")
-HA_NOTIFY = os.environ.get("HA_NOTIFY", "")
-PRESENCE_SECS = 45
-WATCH_SECS = 12 * 3600
 HC = os.environ.get("HC_BIN", os.path.expanduser("~/.local/bin/hc"))
 LOCAL = next((m for m, t in MACHINES.items() if t == "local"), None)
 HERDR = LOCAL if os.access(HC, os.X_OK) else None  # máquina donde se abren en Herdr las conversaciones
@@ -137,7 +130,6 @@ class Agent:
             m = f.get("method")
             if m in ("select", "confirm", "input", "editor", "ask"):
                 self.pending_ui[f["id"]] = f
-                notify_rpc(self, "necesita tu decisión")
             elif m == "cancel":
                 self.pending_ui.pop(f.get("targetId"), None)
             elif m in ("setWidget", "setStatus"):
@@ -145,9 +137,7 @@ class Agent:
         elif t == "agent_start":
             self.busy = True
         elif t == "session_settled":
-            was, self.busy = self.busy, False
-            if was:
-                notify_rpc(self, "ha terminado")
+            self.busy = False
         self._broadcast(f)
 
     def _broadcast(self, f):
@@ -505,6 +495,7 @@ def _sessions(limit):
         a, h = live.get(m["id"]), hosts.get(m["id"])
         out.append((p, {"id": m["id"], "title": m["title"] or m["first"], "preview": m["first"], "cwd": m["cwd"],
                         "updated": m["mtime"], "live": bool(a or h), "busy": bool(a and a.busy or h and h.get("busy")),
+                        "input": bool(a and a.pending_ui),
                         "external": not h and os.path.realpath(p) in ext, "host": h}))
         if len(out) >= limit:
             break
@@ -613,8 +604,6 @@ try:  # (máquina, instanceId) -> "hc:<terminal Herdr>" (o sesión tmux antigua)
         OWNED = {tuple(k.split("/", 1)): v for k, v in json.load(f).items()}
 except (OSError, ValueError):
     OWNED = {}
-WATCH = {}      # (máquina, instanceId) -> {"t": marcado, "busy": bool|None, "need": bool|None}
-PRESENCE = {}   # clave -> time.monotonic() del último latido de la app
 
 
 def save_owned():
@@ -764,89 +753,6 @@ def live():
         return list(ex.map(fetch, MACHINES))
 
 
-def watch(machine, iid):
-    with LOCK:
-        w = WATCH.setdefault((machine, iid), {"busy": None, "need": None})
-        w["t"] = time.time()
-
-
-def present(key):
-    t = PRESENCE.get(key)
-    return t is not None and time.monotonic() - t < PRESENCE_SECS
-
-
-def notify(title, message, url, tag):
-    """Aviso al iPhone por Home Assistant; en hilo aparte, errores solo a log."""
-    if not HA_TOKEN or not HA_NOTIFY:
-        return
-
-    def send():
-        body = json.dumps({"title": title, "message": message,
-                           "data": {"url": url, "tag": tag, "push": {"interruption-level": "time-sensitive"}}}).encode()
-        req = urllib.request.Request(f"{HA_URL}/api/services/notify/{HA_NOTIFY}", data=body, method="POST",
-                                     headers={"Authorization": f"Bearer {HA_TOKEN}", "Content-Type": "application/json"})
-        try:
-            urllib.request.urlopen(req, timeout=10).close()
-            print("aviso:", title, "·", message, flush=True)
-        except Exception as e:
-            print("aviso HA fallido:", e, file=sys.stderr)
-
-    threading.Thread(target=send, daemon=True).start()
-
-
-def notify_rpc(agent, what):
-    sid = agent.session_id
-    if present(sid):
-        return
-    title = None
-    try:
-        m = meta(agent.session_file) if agent.session_file else {}
-        title = m.get("title") or m.get("first")
-    except (OSError, ValueError):
-        pass
-    title = (title or os.path.basename(agent.cwd) or "conversación")[:80]
-    notify("omp · servidor", f"{title}: {what}", f"ompmovil://session/{sid}", f"omp-{sid}")
-
-
-def watch_once():
-    now = time.time()
-    with LOCK:
-        for k in [k for k, w in WATCH.items() if now - w["t"] > WATCH_SECS]:
-            del WATCH[k]
-        keys = list(WATCH)
-    for machine in {k[0] for k in keys}:
-        r = fetch(machine)
-        if not r["online"]:
-            continue
-        hosts = {h["instanceId"]: h for h in r["hosts"]}
-        for k in [k for k in keys if k[0] == machine]:
-            h, w = hosts.get(k[1]), WATCH.get(k)
-            if not w:
-                continue
-            if not h:
-                WATCH.pop(k, None)
-                continue
-            busy, need = bool(h.get("busy")), bool(h.get("inputRequired"))
-            what = None
-            if w["need"] is False and need:
-                what = {"approval": "necesita tu aprobación", "ask": "tiene una pregunta"}.get(h.get("inputKind"), "necesita tu decisión")
-            elif w["busy"] and not busy:
-                what = "ha terminado"
-            w["busy"], w["need"] = busy, need
-            if what and not present(f"{machine}/{k[1]}"):
-                title = h.get("sessionName") or os.path.basename(h.get("cwd") or "") or "sesión"
-                notify(f"omp · {machine}", f"{title}: {what}", f"ompmovil://live/{machine}/{k[1]}", f"omp-{k[1]}")
-
-
-def watch_loop():
-    while True:
-        time.sleep(5)
-        try:
-            watch_once()
-        except Exception as e:  # el vigilante no debe morir
-            print("vigilante:", e, file=sys.stderr)
-
-
 def recent_dirs(machine):
     root = shlex.quote(SESSIONS) if MACHINES[machine] == "local" else "~/.omp/agent/sessions"
     script = rf"""cd {root} 2>/dev/null || exit 0
@@ -877,7 +783,6 @@ def link_live(machine, iid, body):
         return 502, {"error": last_line(out, "omp no devolvió el enlace")}
     if body.get("generation") not in (None, j["generation"]):
         return 409, {"error": "stale_generation"}
-    watch(machine, iid)
     return 200, {"url": j["url"], "generation": j["generation"]}
 
 
@@ -920,7 +825,6 @@ def launch(machine, cwd, args, deadline=None):
                     with LOCK:
                         OWNED[(machine, h["instanceId"])] = "hc:" + addr
                         save_owned()
-                    watch(machine, h["instanceId"])
                     return 200, {"host": {**h, "closable": True, "commands": True}}
     except RuntimeError as e:  # tiempo agotado de alguna orden
         if addr:
@@ -969,7 +873,6 @@ def open_session(sid):
         return 404, {"error": "conversación no encontrada"}
     for h in fetch(HERDR, True)["hosts"]:
         if h["sessionId"] == sid:
-            watch(HERDR, h["instanceId"])
             return 200, {"host": h}
     with AGENTS.lock:
         a = AGENTS.by_id.get(sid)
@@ -1050,7 +953,6 @@ def close_live(machine, iid):
     with LOCK:
         OWNED.pop((machine, iid), None)
         save_owned()
-        WATCH.pop((machine, iid), None)
         _live.pop(machine, None)
     return 204, None
 
@@ -1069,16 +971,6 @@ def get_live(parts):
 
 
 def post_live(parts, body):
-    if parts == ["api", "presence"]:
-        key = body.get("key")
-        if not isinstance(key, str) or not key:
-            return 400, {"error": "falta key"}
-        now = time.monotonic()
-        for k, t in list(PRESENCE.items()):
-            if now - t > PRESENCE_SECS:
-                PRESENCE.pop(k, None)
-        PRESENCE[key] = now
-        return 204, None
     if len(parts) < 4 or parts[1] != "live" or parts[2] not in MACHINES:
         return 404, {"error": "ruta desconocida"}
     machine = parts[2]
@@ -1244,7 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         parts = self.path.split("?")[0].strip("/").split("/")
         body = self._body()
-        if parts[:2] in (["api", "live"], ["api", "presence"]):
+        if parts[:2] == ["api", "live"]:
             return self._reply(*post_live(parts, body))
         if parts == ["api", "sessions"]:
             cwd = body.get("cwd") or "~"
@@ -1370,7 +1262,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=AGENTS.reap, daemon=True).start()
-    threading.Thread(target=watch_loop, daemon=True).start()
     srv = Server(("0.0.0.0", PORT), Handler)
     print(f"omp-movil escuchando en :{PORT}", flush=True)
     srv.serve_forever()

@@ -142,6 +142,7 @@ final class AppStore {
         do {
             let r = try await api.sessions()
             if sessions != r.sessions {
+                announce(old: sessions, new: r.sessions)
                 sessions = r.sessions
                 projects = Dictionary(grouping: r.sessions.filter { !($0.cwd ?? "").isEmpty }) { $0.cwd ?? "" }
                     .map { Project(cwd: $0.key, sessions: $0.value.sorted { $0.updated > $1.updated }) }
@@ -162,8 +163,10 @@ final class AppStore {
         do {
             let r = try await api.live()
             if machines != r {
+                let hosts = r.flatMap(\.hosts)
+                announce(old: liveHosts, new: hosts)
                 machines = r
-                liveHosts = r.flatMap(\.hosts).sorted { $0.startedAt > $1.startedAt }
+                liveHosts = hosts.sorted { $0.startedAt > $1.startedAt }
             }
             liveFailures = 0
             if liveError != nil { liveError = nil }
@@ -193,6 +196,44 @@ final class AppStore {
         async let a: Void = pollLoop { await self.refreshSessions() }
         async let b: Void = pollLoop { await self.refreshLive() }
         _ = await (a, b)
+    }
+
+    /// Al salir, iOS deja ~30 s más de vida pidiéndolo: se sigue sondeando para avisar si algo acaba entonces.
+    func pollInBackground() async {
+        let polling = Task { await poll() }
+        let id = UIApplication.shared.beginBackgroundTask(withName: "avisos") { polling.cancel() }
+        await withTaskCancellationHandler { await polling.value } onCancel: { polling.cancel() }
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    // MARK: avisos
+
+    /// Conversaciones RPC del servidor que acaban o piden decisión; las de Herdr las avisa la lista Collab.
+    private func announce(old: [SessionInfo], new: [SessionInfo]) {
+        let before = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for s in new where s.host == nil {
+            guard let o = before[s.id] else { continue }
+            let what = s.input == true && o.input != true ? "necesita tu decisión" : o.busy && !s.busy ? "ha terminado" : nil
+            if let what {
+                Notifier.shared.post(key: s.id, title: "omp · servidor", body: "\(s.displayTitle): \(what)", url: "ompmovil://session/\(s.id)")
+            }
+        }
+    }
+
+    private func announce(old: [LiveHost], new: [LiveHost]) {
+        let before = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for h in new {
+            guard let o = before[h.id] else { continue }
+            let what: String? = if h.inputRequired && !o.inputRequired {
+                ["approval": "necesita tu aprobación", "ask": "tiene una pregunta"][h.inputKind ?? ""] ?? "necesita tu decisión"
+            } else if o.busy == true && h.busy != true {
+                "ha terminado"
+            } else { nil }
+            if let what {
+                Notifier.shared.post(key: h.id, title: "omp · \(h.machine)", body: "\(h.displayTitle): \(what)",
+                                     url: "ompmovil://live/\(h.machine)/\(h.instanceId)")
+            }
+        }
     }
 
     private func pollLoop(_ refresh: @MainActor () async -> Void) async {

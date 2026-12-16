@@ -58,7 +58,8 @@ final class ChatModel {
     /// Modelo, razonamiento y compactar: por RPC, o en Collab solo si la pasarela abrió el terminal en Herdr.
     var canCommand: Bool { host.map { $0.commands == true } ?? true }
     private var collab: CollabClient?
-    private var presence: Task<Void, Never>?
+    /// Clave de avisos: `LiveHost.id` o el id de la sesión RPC (`host` solo cambia de generación, no de id).
+    private var noticeKey: String { host?.id ?? sessionId }
     private var snapshot: [JSON] = []           // entries del snapshot que aún está llegando
     private var snapshotTotal = 0
     private var reqIds: [String: JSON] = [:]    // id del diálogo -> reqId original de Collab
@@ -214,13 +215,7 @@ final class ChatModel {
     func start() {
         guard stream == nil else { return }
         if messages.isEmpty { Task { await preview() } }
-        presence = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                await self.api.presence(self.host.map { "\($0.machine)/\($0.instanceId)" } ?? self.sessionId)
-                try? await Task.sleep(for: .seconds(20))
-            }
-        }
+        Notifier.shared.shown(noticeKey)
         if isCollab {
             stream = Task { [weak self] in await self?.connectCollab() }
             return
@@ -265,8 +260,7 @@ final class ChatModel {
     func stop() {
         stream?.cancel()
         stream = nil
-        presence?.cancel()
-        presence = nil
+        Notifier.shared.hidden(noticeKey)
         collab?.stop()
         collab = nil
         toastTask?.cancel()

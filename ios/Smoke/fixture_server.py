@@ -260,9 +260,6 @@ class Handler(BaseHTTPRequestHandler):
         global last_response
         cmd = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         parts = api_parts(self.path)
-        if parts == ["presence"]:
-            self.respond_empty()
-            return
         if parts[:1] == ["live"]:
             self.live_post(parts[1:], cmd)
             return

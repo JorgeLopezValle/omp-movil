@@ -22,6 +22,8 @@ struct SessionInfo: Decodable, Identifiable, Hashable {
     let updated: Double
     let live: Bool
     let busy: Bool
+    /// Sesión RPC esperando una decisión (las Collab lo traen en `host.inputRequired`).
+    let input: Bool?
     let external: Bool
     /// Terminal de omp (Herdr/collab) que tiene abierta esta conversación ahora mismo.
     let host: LiveHost?
@@ -233,11 +235,6 @@ struct API {
     func dirs(machine: String) async throws -> [String] {
         struct R: Decodable { let dirs: [String] }
         return try JSONDecoder().decode(R.self, from: try await send("api/machines/\(machine)/dirs", timeout: 20)).dirs
-    }
-
-    /// Avisa de que un chat está en primer plano; los errores no importan.
-    func presence(_ key: String) async {
-        _ = try? await send("api/presence", method: "POST", body: ["key": .string(key)], timeout: 10)
     }
 
     func artifacts() async throws -> [Artifact] {

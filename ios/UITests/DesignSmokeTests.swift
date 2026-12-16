@@ -7,7 +7,7 @@ final class DesignSmokeTests: XCTestCase {
     private func launch(_ route: String = "", appearance: String = "dark") {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-server", "http://127.0.0.1:8766\(route)", "-token", "design-fixture", "-appearance", appearance, "-AppleLanguages", "(es)", "-AppleLocale", "es_ES"]
+        app.launchArguments = ["-server", "http://127.0.0.1:8766\(route)", "-token", "design-fixture", "-appearance", appearance, "-AppleLanguages", "(es)", "-AppleLocale", "es_ES", "-noNotifications", "YES"]
         app.launch()
     }
 
