@@ -339,10 +339,9 @@ final class DesignSmokeTests: XCTestCase {
             expectation(for: NSPredicate(format: "value == 'Listo'"), evaluatedWith: diagram)
             waitForExpectations(timeout: 30)
         }
-        app.swipeDown()
         Thread.sleep(forTimeInterval: 1)
         shot("30-diagramas")
-        reveal(element("rich-diagram-mermaid"), down: true)
+        // El último mensaje queda al final, a la vista: un deslizamiento lo dejaría atrás.
         element("rich-diagram-mermaid").tap()
         XCTAssertTrue(element("diagram-close").waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 3)

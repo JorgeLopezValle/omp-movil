@@ -113,13 +113,6 @@ def long_history():
 
 DIAGRAMS = """Así queda:
 
-```mermaid
-flowchart LR
-  A[qBittorrent] -->|a toda velocidad| B[NVMe]
-  B -->|enlace al instante| C[Jellyfin / Kodi]
-  B -->|de madrugada| D[Discos duros]
-```
-
 ```svg
 <svg viewBox="0 0 320 120" font-size="14">
   <rect x="10" y="10" width="140" height="100" rx="10" fill="none" stroke="var(--c1)" stroke-width="2"/>
@@ -127,6 +120,13 @@ flowchart LR
   <path d="M150 60 H 220" stroke="var(--muted)" stroke-width="2"/>
   <circle cx="260" cy="60" r="40" fill="none" stroke="var(--warning)" stroke-width="2"/>
 </svg>
+```
+
+```mermaid
+flowchart LR
+  A[qBittorrent] -->|a toda velocidad| B[NVMe]
+  B -->|enlace al instante| C[Jellyfin / Kodi]
+  B -->|de madrugada| D[Discos duros]
 ```"""
 
 
