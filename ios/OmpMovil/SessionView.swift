@@ -57,7 +57,7 @@ struct ChatScreen: View {
 
     var body: some View {
         MessagesList(model: model)
-        .environment(\.chatFiles, ChatFiles(api: model.api, sessionId: model.sessionId))
+        .environment(\.chatFiles, ChatFiles(api: model.api, sessionId: model.sessionId, machine: model.host?.machine))
         .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -541,6 +541,7 @@ private struct MessagesList: View {
                 }
                 .animation(.snappy, value: atBottom)
             }
+            .environment(\.chatMediaLoaded) { if atBottom { settle(proxy) } }
             .onAppear { settle(proxy) }
             .onChange(of: model.messages.count) { old, new in
                 // un mensaje propio recién enviado lleva siempre al final; cargar el historial no se anima

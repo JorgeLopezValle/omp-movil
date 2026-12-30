@@ -2,14 +2,17 @@ import MarkdownUI
 import QuickLook
 import SwiftUI
 
-/// De dónde salen las imágenes que una respuesta cita por ruta: el servidor, relativas a la carpeta de la conversación.
+/// De dónde salen las imágenes que una respuesta cita por ruta: la máquina del chat, relativas a su carpeta.
 struct ChatFiles {
     let api: API
     let sessionId: String
+    let machine: String?  // nil = el servidor
 }
 
 extension EnvironmentValues {
     @Entry var chatFiles: ChatFiles?
+    /// Una imagen o un diagrama ha cambiado de alto al llegar: el chat se recoloca si estaba al final.
+    @Entry var chatMediaLoaded: () -> Void = {}
 }
 
 /// Texto de una respuesta: Markdown más los avisos, desplegables, pestañas e imágenes de omp.
@@ -28,6 +31,8 @@ struct RichText: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .image(let src, let alt):
                     ChatImage(src: src, alt: alt)
+                case .diagram(let kind, let source):
+                    DiagramView(kind: kind, source: source)
                 case .box(let kind, let title, let content):
                     RichBox(kind: kind, title: title, content: content)
                 }
@@ -146,6 +151,7 @@ private struct ChatImage: View {
     let src: String
     let alt: String
     @Environment(\.chatFiles) private var files
+    @Environment(\.chatMediaLoaded) private var mediaLoaded
     @State private var image: UIImage?
     @State private var failed = false
     @State private var preview: URL?
@@ -177,7 +183,7 @@ private struct ChatImage: View {
             }
         }
         .accessibilityLabel(alt.isEmpty ? "Imagen" : alt)
-        .accessibilityIdentifier("rich-image")
+        .accessibilityIdentifier(failed ? "rich-image-failed" : "rich-image")
         .quickLookPreview($preview)
         .task(id: src) { await load() }
     }
@@ -185,6 +191,7 @@ private struct ChatImage: View {
     private func load() async {
         let key = "\(files?.sessionId ?? "")|\(src)" as NSString
         if let cached = Self.cache.object(forKey: key) { image = cached; return }
+        defer { mediaLoaded() }
         do {
             let data = try await fetch()
             let decoded = await Task.detached(priority: .userInitiated) { UIImage(data: data)?.preparingForDisplay() }.value
@@ -206,7 +213,7 @@ private struct ChatImage: View {
             return try await URLSession.shared.data(from: url).0
         }
         guard let files else { throw APIError(message: "Imagen no disponible") }
-        return try await files.api.image(files.sessionId, path: src)
+        return try await files.api.image(files.sessionId, machine: files.machine, path: src)
     }
 
     private func open(_ image: UIImage) {

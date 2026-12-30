@@ -6,7 +6,8 @@ API (todas con `Authorization: Bearer <token>` salvo /app.ipa):
   POST /api/sessions {"cwd": "..."}  conversación nueva -> {"id": ...}
   GET  /api/sessions/<id>/events     SSE con los frames RPC de omp (chunks ya unidos)
   POST /api/sessions/<id>/rpc        comando RPC -> su respuesta (extension_ui_response -> 202)
-  GET  /api/sessions/<id>/image?path= imagen del servidor citada en una respuesta (relativa a la carpeta de la conversación)
+  GET  /api/sessions/<id>/image?path=&machine=  imagen citada en una respuesta, de la máquina de la conversación (por defecto
+                                     esta; ruta relativa a la carpeta de la conversación)
   POST /api/sessions/<id>/close      termina el proceso omp de esa conversación
   POST /api/sessions/<id>/open       la continúa en un terminal de Herdr -> {"host"} (409 si no se puede)
   GET  /api/models                   modelos de chat de omp
@@ -602,8 +603,38 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 MAX_IMAGE = 20 << 20
 
 
-def session_image(sid, path):
+# $1 carpeta de la conversación, $2 ruta, $3 tamaño máximo. Escribe la ruta real en la primera línea y luego la imagen.
+REMOTE_IMAGE = r"""cd "$1" 2>/dev/null || cd
+case "$2" in "~/"*) f=$HOME/${2#"~/"};; *) f=$2;; esac
+p=$(realpath -e -- "$f" 2>/dev/null) && [ -f "$p" ] || exit 4
+case $(printf %s "$p" | tr A-Z a-z) in *.png|*.jpg|*.jpeg|*.gif|*.webp|*.heic) ;; *) exit 4;; esac
+[ "$(stat -c %s -- "$p")" -le "$3" ] || exit 5
+printf '%s\n' "$p"
+exec cat -- "$p" """
+
+
+def remote_image(machine, sid, path):
+    if machine not in MACHINES or not path or "\0" in path:
+        raise ApiError(404, "imagen no encontrada")
+    cwd = next((h["cwd"] for h in fetch(machine)["hosts"] if h["sessionId"] == sid), "")
+    try:
+        r = run(machine, ["sh", "-c", REMOTE_IMAGE, "sh", cwd, path, str(MAX_IMAGE)], 25, text=False)
+    except RuntimeError as e:
+        raise ApiError(504, str(e))
+    if r.returncode == 5:
+        raise ApiError(413, "imagen demasiado grande")
+    if r.returncode == 4:
+        raise ApiError(404, "imagen no encontrada")
+    if r.returncode:
+        raise ApiError(502, last_line(r.stderr.decode(errors="replace"), "Sin conexión con la máquina"))
+    real, _, data = r.stdout.partition(b"\n")
+    return IMAGE_TYPES[os.path.splitext(real.decode(errors="replace"))[1].lower()], data
+
+
+def session_image(sid, path, machine=None):
     """(tipo, bytes) de una imagen que una respuesta cita por ruta."""
+    if machine and machine != LOCAL:
+        return remote_image(machine, sid, path)
     sp = session_path(sid)
     if not sp or not path or "\0" in path:
         raise ApiError(404, "imagen no encontrada")
@@ -648,12 +679,12 @@ ARG_RE = re.compile(r"[\w./:@+][\w./:@+-]*")
 CMD_RE = re.compile(r"/(compact|switch [\w./:@+][\w./:@+-]*)")
 
 
-def run(machine, argv, timeout):
+def run(machine, argv, timeout, text=True):
     """Ejecuta argv en la máquina (local directo, resto por ssh)."""
     target = MACHINES[machine]
     cmd = argv if target == "local" else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", target, shlex.join(argv)]
     # grupo propio: al vencer el tiempo se mata también lo que ssh haya lanzado (docker exec … nc)
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text, stdin=subprocess.DEVNULL,
                          start_new_session=True)
     try:
         out, err = p.communicate(timeout=timeout)
@@ -1144,7 +1175,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "sesión desconocida"})
             return self._json(200, {"entries": tail_entries(path)})
         if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "image":
-            kind, data = session_image(parts[2], parse_qs(self.path.partition("?")[2]).get("path", [""])[0])
+            q = parse_qs(self.path.partition("?")[2])
+            kind, data = session_image(parts[2], q.get("path", [""])[0], q.get("machine", [None])[0])
             self.send_response(200)
             self.send_header("Content-Type", kind)
             self.send_header("Cache-Control", "no-store")

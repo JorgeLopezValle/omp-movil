@@ -301,6 +301,7 @@ final class DesignSmokeTests: XCTestCase {
         XCTAssertTrue(text("Captura de ejemplo").waitForExistence(timeout: 10))
         Thread.sleep(forTimeInterval: 1)
         shot("27-avisos-e-imagen")
+        XCTAssertFalse(element("rich-image-failed").exists)
         let composer = app.textFields.matching(NSPredicate(format: "identifier == 'chat-input' AND placeholderValue == 'Usa / para comandos'")).firstMatch
         composer.tap()
         composer.typeText("largo")
@@ -317,6 +318,37 @@ final class DesignSmokeTests: XCTestCase {
         earlier.tap()
         XCTAssertTrue(text("Pregunta 1.").waitForExistence(timeout: 5))
         shot("29-mensajes-anteriores")
+    }
+
+    /// Mermaid y SVG se dibujan (si fallan, sale su código) y se abren a pantalla completa.
+    func testDiagramsAreDrawn() {
+        launch()
+        openCode()
+        let row = element("live.host.P1.cccccccccccccccc")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        app.swipeUp()
+        row.tap()
+        let composer = app.textFields.matching(NSPredicate(format: "identifier == 'chat-input' AND placeholderValue == 'Usa / para comandos'")).firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        composer.tap()
+        composer.typeText("diagrama")
+        element("chat-send").tap()
+        for kind in ["mermaid", "svg"] {
+            let diagram = element("rich-diagram-\(kind)")
+            XCTAssertTrue(diagram.waitForExistence(timeout: 10))
+            expectation(for: NSPredicate(format: "value == 'Listo'"), evaluatedWith: diagram)
+            waitForExpectations(timeout: 30)
+        }
+        app.swipeDown()
+        Thread.sleep(forTimeInterval: 1)
+        shot("30-diagramas")
+        reveal(element("rich-diagram-mermaid"), down: true)
+        element("rich-diagram-mermaid").tap()
+        XCTAssertTrue(element("diagram-close").waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 3)
+        shot("31-diagrama-completo")
+        element("diagram-close").tap()
+        XCTAssertTrue(element("diagram-close").waitForNonExistence(timeout: 5))
     }
 
     func testHomeLightAndDark() {

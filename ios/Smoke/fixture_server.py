@@ -111,6 +111,25 @@ def long_history():
             for n, (r, t) in enumerate(entries, 1)]
 
 
+DIAGRAMS = """Así queda:
+
+```mermaid
+flowchart LR
+  A[qBittorrent] -->|a toda velocidad| B[NVMe]
+  B -->|enlace al instante| C[Jellyfin / Kodi]
+  B -->|de madrugada| D[Discos duros]
+```
+
+```svg
+<svg viewBox="0 0 320 120" font-size="14">
+  <rect x="10" y="10" width="140" height="100" rx="10" fill="none" stroke="var(--c1)" stroke-width="2"/>
+  <text x="80" y="65" text-anchor="middle" fill="var(--c1)">Caja</text>
+  <path d="M150 60 H 220" stroke="var(--muted)" stroke-width="2"/>
+  <circle cx="260" cy="60" r="40" fill="none" stroke="var(--warning)" stroke-width="2"/>
+</svg>
+```"""
+
+
 def sample_png(w=300, h=180):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -168,7 +187,8 @@ async def relay(ws):
                 await send({"t": "event", "event": {"type": "message_end", "messageId": "m1", "message": done}})
                 await send({"t": "event", "event": {"type": "agent_end"}})
                 continue
-            reply = {"role": "assistant", "content": [{"type": "text", "text": "Eco: " + text}], "timestamp": now + 1}
+            answer = DIAGRAMS if text == "diagrama" else "Eco: " + text
+            reply = {"role": "assistant", "content": [{"type": "text", "text": answer}], "timestamp": now + 1}
             for event in ({"type": "agent_start"}, {"type": "message_start", "message": user}, {"type": "message_end", "message": user},
                           {"type": "message_start", "message": reply}, {"type": "message_end", "message": reply}, {"type": "agent_end"}):
                 await send({"t": "event", "event": event})
@@ -248,6 +268,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.artifacts_get(url)
             return
         if url.path.endswith("/image"):
+            if parse_qs(url.query).get("machine") != ["P1"]:  # el chat de ejemplo es de P1: hay que pedírsela a P1
+                self.respond({"error": "imagen no encontrada"}, 404)
+                return
             body = sample_png()
             self.send_response(200)
             self.send_header("Content-Type", "image/png")

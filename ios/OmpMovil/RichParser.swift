@@ -1,9 +1,10 @@
 import Foundation
 
-/// Trozo de una respuesta: Markdown normal o lo que omp añade por encima (`:::nota … :::` e `<img>`).
+/// Trozo de una respuesta: Markdown normal o lo que omp añade por encima (`:::nota … :::`, `<img>` y diagramas).
 indirect enum RichSegment: Equatable {
     case markdown(String)
     case image(src: String, alt: String)
+    case diagram(kind: String, source: String)
     case box(kind: String, title: String, content: [RichSegment])
 }
 
@@ -24,8 +25,10 @@ enum RichParser {
 
     /// Un bloque sin cerrar (respuesta a medio escribir) se cierra solo al final del texto.
     static func parse(_ text: String) -> [RichSegment] {
-        guard text.contains(":::") || text.contains("<img") else { return [.markdown(text)] }
+        guard text.contains(":::") || text.contains("<img") || text.contains("mermaid") || text.contains("svg")
+        else { return [.markdown(text)] }
         var stack = [Frame()]
+        var diagram: (kind: String, line: Int)?    // bloque ```mermaid o ```svg abierto y su línea dentro del marco
         var fence: (mark: Character, count: Int)?  // dentro de un bloque de código no se interpreta nada
 
         func close() {
@@ -39,9 +42,25 @@ enum RichParser {
             if let mark = t.first, mark == "`" || mark == "~" {
                 let count = t.prefix { $0 == mark }.count
                 if let open = fence {
-                    if open.mark == mark, count >= open.count, t.count == count { fence = nil }
+                    if open.mark == mark, count >= open.count, t.count == count {
+                        fence = nil
+                        // solo al cerrarse: a medio escribir no se puede dibujar y se ve como código
+                        if let d = diagram {
+                            diagram = nil
+                            let source = stack[stack.count - 1].lines[(d.line + 1)...].joined(separator: "\n")
+                            stack[stack.count - 1].lines.removeSubrange(d.line...)
+                            stack[stack.count - 1].flush()
+                            stack[stack.count - 1].segments.append(.diagram(kind: d.kind, source: source))
+                            continue
+                        }
+                    }
                 } else if count >= 3 {
                     fence = (mark, count)
+                    let info = t.dropFirst(count).trimmingCharacters(in: .whitespaces).lowercased()
+                    // con sangría va dentro de una lista: sacarlo la partiría
+                    if info == "mermaid" || info == "svg", line.first == mark {
+                        diagram = (info, stack[stack.count - 1].lines.count)
+                    }
                 }
             } else if fence == nil {
                 let colons = t.prefix { $0 == ":" }.count

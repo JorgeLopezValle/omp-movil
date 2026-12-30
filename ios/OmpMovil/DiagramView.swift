@@ -1,0 +1,170 @@
+import MarkdownUI
+import SwiftUI
+import WebKit
+
+/// Diagrama Mermaid o SVG de una respuesta. Al tocarlo se abre a pantalla completa con zoom; si no se puede dibujar, sale su código.
+struct DiagramView: View {
+    let kind: String
+    let source: String
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.chatMediaLoaded) private var mediaLoaded
+    @State private var size: CGSize?
+    @State private var failed = false
+    @State private var showFull = false
+
+    /// Tamaños ya medidos: al volver a crear la vista el hueco sale bien desde el principio y el chat no salta.
+    @MainActor private static var sizes: [String: CGSize] = [:]
+
+    private var shown: CGSize? { size ?? Self.sizes[source] }
+
+    var body: some View {
+        if failed {
+            Markdown("```\(kind)\n\(source)\n```").markdownTheme(.omp)
+        } else {
+            Button { showFull = true } label: {
+                web(zoom: false)
+                    .allowsHitTesting(false)
+                    .aspectRatio(shown.map { $0.width / $0.height } ?? 1.6, contentMode: .fit)
+                    .frame(maxWidth: shown?.width ?? .infinity, maxHeight: 800)
+                    .opacity(size == nil ? 0 : 1)
+                    .overlay { if size == nil { ProgressView() } }
+                    .padding(12)
+                    .frame(maxWidth: .infinity)
+                    .claudeCard(radius: 14)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("Diagrama")
+            .accessibilityValue(size == nil ? "Dibujando" : "Listo")
+            .accessibilityHint("Ver a pantalla completa")
+            .accessibilityIdentifier("rich-diagram-\(kind)")
+            .fullScreenCover(isPresented: $showFull) {
+                NavigationStack {
+                    web(zoom: true)
+                        .padding(12)
+                        .navigationTitle("Diagrama")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button { showFull = false } label: {
+                                    CIcon(.xmark, size: 18).foregroundStyle(Color.omp.texto)
+                                }
+                                .accessibilityLabel("Cerrar")
+                                .accessibilityIdentifier("diagram-close")
+                            }
+                        }
+                        .ompScreen()
+                }
+            }
+        }
+    }
+
+    private func web(zoom: Bool) -> some View {
+        DiagramWebView(kind: kind, source: source, dark: scheme == .dark, zoom: zoom) { result in
+            guard !zoom else { return }
+            if let result {
+                Self.sizes[source] = result
+                size = result
+            } else {
+                failed = true
+            }
+            mediaLoaded()
+        }
+    }
+}
+
+private struct DiagramWebView: UIViewRepresentable {
+    let kind: String
+    let source: String
+    let dark: Bool
+    let zoom: Bool
+    let onResult: (CGSize?) -> Void
+
+    private static func resource(_ name: String) -> String {
+        Bundle.main.url(forResource: name, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        // Solo corre el código de la app; el que venga dentro de un SVG no se ejecuta.
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.websiteDataStore = .nonPersistent()
+        for name in kind == "mermaid" ? ["mermaid.min", "diagram"] : ["diagram"] {
+            config.userContentController.addUserScript(
+                WKUserScript(source: Self.resource(name), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.scrollView.isScrollEnabled = zoom
+        view.isUserInteractionEnabled = zoom
+        view.navigationDelegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        let c = context.coordinator
+        c.onResult = onResult
+        guard c.source != source || c.dark != dark else { return }
+        c.kind = kind
+        c.source = source
+        c.dark = dark
+        // Sin red: ni imágenes, ni fuentes, ni marcos de fuera.
+        view.loadHTMLString("""
+        <!doctype html><html><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; img-src data:; font-src 'none'; frame-src 'none'; object-src 'none'; style-src 'unsafe-inline'">
+        <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=\(zoom ? 10 : 1)">
+        <style>html,body,#d{margin:0;height:100%;overflow:hidden}body{background:transparent;color:var(--fg);font:14px -apple-system,system-ui,sans-serif}</style>
+        </head><body><div id="d"></div></body></html>
+        """, baseURL: nil)
+    }
+
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
+        var kind = ""
+        var source: String?
+        var dark = false
+        var onResult: (CGSize?) -> Void = { _ in }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            let drawn = source ?? ""
+            let args: [String: Any] = ["kind": kind, "source": drawn, "colors": colors]
+            Task {
+                let result = try? await webView.callAsyncJavaScript("return await drawDiagram(kind, source, colors)",
+                                                                   arguments: args, in: nil, contentWorld: .page)
+                guard drawn == source else { return }  // llegó otro diagrama mientras tanto
+                if let d = result as? [String: Any], let w = d["width"] as? Double, let h = d["height"] as? Double, w > 0, h > 0 {
+                    onResult(CGSize(width: w, height: h))
+                } else {
+                    onResult(nil)
+                }
+            }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onResult(nil) }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(action.navigationType == .other ? .allow : .cancel)
+        }
+
+        /// Las variables de color que usan los SVG de omp (`var(--fg)`, `var(--c1)`…).
+        private var colors: [String: String] {
+            let trait = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+            func hex(_ color: Color) -> String {
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                UIColor(color).resolvedColor(with: trait).getRed(&r, green: &g, blue: &b, alpha: &a)
+                return String(format: "#%02x%02x%02x", Int(max(0, min(1, r)) * 255), Int(max(0, min(1, g)) * 255), Int(max(0, min(1, b)) * 255))
+            }
+            return ["dark": dark ? "1" : "0", "bg": hex(Color.omp.superficie), "fg": hex(Color.omp.texto), "muted": hex(Color.omp.texto2),
+                    "border": hex(Color.omp.texto3), "surface": hex(Color.omp.elevada), "accent": hex(Color.omp.marca),
+                    "success": hex(Color.omp.exito), "warning": hex(Color.omp.aviso), "error": hex(Color.omp.error),
+                    "c1": dark ? "#7aa7f0" : "#2f6fd0", "c2": dark ? "#e39a6f" : "#c2602f", "c3": dark ? "#7cc48f" : "#2f8a4b",
+                    "c4": dark ? "#c79be6" : "#8a4fc0", "c5": dark ? "#e0c063" : "#a07a10", "c6": dark ? "#6fc6c9" : "#1f8a8e"]
+        }
+    }
+}

@@ -170,9 +170,10 @@ struct API {
         JSON.parse(try await send("api/sessions/\(id)/entries", timeout: 15))?["entries"]?.arrayValue ?? []
     }
 
-    /// Imagen del servidor citada en una respuesta; la ruta puede ser relativa a la carpeta de la conversación.
-    func image(_ id: String, path: String) async throws -> Data {
-        try await send("api/sessions/\(id)/image", timeout: 30, query: [URLQueryItem(name: "path", value: path)])
+    /// Imagen citada en una respuesta, de la máquina de la conversación; la ruta puede ser relativa a su carpeta.
+    func image(_ id: String, machine: String?, path: String) async throws -> Data {
+        let query = [URLQueryItem(name: "path", value: path)] + (machine.map { [URLQueryItem(name: "machine", value: $0)] } ?? [])
+        return try await send("api/sessions/\(id)/image", timeout: 30, query: query)
     }
 
     /// Flujo SSE de frames RPC. Termina cuando se corta la conexión.
