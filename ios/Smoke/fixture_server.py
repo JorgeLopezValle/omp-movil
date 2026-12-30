@@ -4,8 +4,10 @@ import base64
 import hashlib
 import json
 import os
+import struct
 import threading
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -96,6 +98,27 @@ def api_parts(path):
     return path.partition("/api/")[2].split("/") if "/api/" in path else []
 
 
+def long_history():
+    """Conversación de 80 mensajes que acaba en una respuesta con aviso, desplegable e imagen."""
+    entries = []
+    for i in range(1, 41):
+        entries += [("user", f"Pregunta {i}."), ("assistant", f"Contestación {i}.")]
+    entries.append(("user", "¿Activo la instalación en segundo plano?"))
+    entries.append(("assistant", "Mejor no.\n\n:::warning No actives la instalación en segundo plano\nCambia el archivo `hosts` y gasta "
+                    "unos **21 MB** de memoria.\n:::\n\n:::details Registro completo\n```\nlínea 1\n```\n:::\n\n"
+                    '<img src="capturas/ejemplo.png" alt="Captura de ejemplo" width="300">'))
+    return [{"type": "message", "message": {"role": r, "content": [{"type": "text", "text": t}], "timestamp": n}}
+            for n, (r, t) in enumerate(entries, 1)]
+
+
+def sample_png(w=300, h=180):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    row = b"\0" + b"\xd9\x77\x57" * w
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(row * h)) + chunk(b"IEND", b""))
+
+
 def seal(aes, frame):
     iv = os.urandom(12)
     return bytes(4) + iv + aes.encrypt(iv, json.dumps(frame, ensure_ascii=False).encode(), None)
@@ -116,18 +139,35 @@ async def relay(ws):
         kind = msg.get("t")
         if kind == "hello":
             cwd = next((h["cwd"] for m in LIVE.values() for h in m["hosts"] if h["instanceId"] == instance), "/home/jorlo")
+            entries = long_history() if instance.startswith("cccc") else [
+                {"type": "message", "message": {"role": "user", "content": "Hola desde el PC", "timestamp": 1}},
+                {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "Respuesta guardada en el PC"}], "timestamp": 2}}]
             await send({"t": "welcome", "proto": 3, "header": {"type": "session", "id": "x", "cwd": cwd},
                         "state": {"isStreaming": False, "queuedMessageCount": 0, "cwd": cwd, "participants": []},
-                        "agents": [], "entryCount": 2})
-            await send({"t": "snapshot-chunk", "final": True, "entries": [
-                {"type": "message", "message": {"role": "user", "content": "Hola desde el PC", "timestamp": 1}},
-                {"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": "Respuesta guardada en el PC"}], "timestamp": 2}}]})
+                        "agents": [], "entryCount": len(entries)})
+            await send({"t": "snapshot-chunk", "final": True, "entries": entries})
             if instance.startswith("bbbb"):
                 await send({"t": "ui-request", "request": {"reqId": "r1", "kind": "select", "title": "¿Permitir bash?", "options": ["Permitir", "Denegar"], "approval": True}})
         elif kind == "prompt":
             text = msg.get("text", "")
             now = int(time.time() * 1000)
             user = {"role": "custom", "customType": "collab-prompt", "content": text, "timestamp": now}
+            if text == "largo":  # respuesta escrita poco a poco, más alta que la pantalla
+                full = "\n\n".join([f"Párrafo {i} de una respuesta larga que ocupa más de una línea en la pantalla del móvil." for i in range(1, 31)]
+                                   + ["FIN DE LA RESPUESTA"])
+                start = {"role": "assistant", "content": [], "timestamp": now + 1}
+                for event in ({"type": "agent_start"}, {"type": "message_start", "message": user}, {"type": "message_end", "message": user},
+                              {"type": "message_start", "messageId": "m1", "message": start},
+                              {"type": "message_update", "messageId": "m1", "assistantMessageEvent": {"type": "text_start", "contentIndex": 0}}):
+                    await send({"t": "event", "event": event})
+                for i in range(0, len(full), 40):
+                    await send({"t": "event", "event": {"type": "message_update", "messageId": "m1", "assistantMessageEvent": {
+                        "type": "text_delta", "contentIndex": 0, "delta": full[i:i + 40]}}})
+                    await asyncio.sleep(0.04)
+                done = {**start, "content": [{"type": "text", "text": full}]}
+                await send({"t": "event", "event": {"type": "message_end", "messageId": "m1", "message": done}})
+                await send({"t": "event", "event": {"type": "agent_end"}})
+                continue
             reply = {"role": "assistant", "content": [{"type": "text", "text": "Eco: " + text}], "timestamp": now + 1}
             for event in ({"type": "agent_start"}, {"type": "message_start", "message": user}, {"type": "message_end", "message": user},
                           {"type": "message_start", "message": reply}, {"type": "message_end", "message": reply}, {"type": "agent_end"}):
@@ -206,6 +246,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond({"error": "No se pudo contactar con el servidor"}, 503)
             else:
                 self.artifacts_get(url)
+            return
+        if url.path.endswith("/image"):
+            body = sample_png()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         if parts == ["live"]:
             self.respond({"machines": [{"name": n, **m} for n, m in LIVE.items()]})

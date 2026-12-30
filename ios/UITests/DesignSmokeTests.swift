@@ -283,8 +283,40 @@ final class DesignSmokeTests: XCTestCase {
         suggestion.tap()
         XCTAssertEqual(element("live.newsheet.dir").value as? String, "/home/jorlo/proyectos")
         shot("16-code-nueva")
-        element("live.newsheet.start").tap()
+        // En el borde del botón, no en la palabra: ahí el toque se perdía.
+        element("live.newsheet.start").coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
         XCTAssertTrue(element("chat-input").waitForExistence(timeout: 15))
+    }
+
+    /// Avisos `:::` e imágenes pintados, historial completo bajo demanda y la respuesta larga seguida hasta el final.
+    func testRichReplyEarlierMessagesAndFollow() {
+        launch()
+        openCode()
+        let row = element("live.host.P1.cccccccccccccccc")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        app.swipeUp()
+        row.tap()
+        XCTAssertTrue(text("No actives la instalación").waitForExistence(timeout: 10))
+        XCTAssertFalse(text(":::").exists)
+        XCTAssertTrue(text("Captura de ejemplo").waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 1)
+        shot("27-avisos-e-imagen")
+        let composer = app.textFields.matching(NSPredicate(format: "identifier == 'chat-input' AND placeholderValue == 'Usa / para comandos'")).firstMatch
+        composer.tap()
+        composer.typeText("largo")
+        element("chat-send").tap()
+        let end = text("FIN DE LA RESPUESTA")
+        XCTAssertTrue(end.waitForExistence(timeout: 20))
+        Thread.sleep(forTimeInterval: 1)
+        shot("28-respuesta-larga")
+        XCTAssertTrue(end.isHittable)
+        XCTAssertFalse(element("chat-scroll-bottom").exists)
+        XCTAssertFalse(text("Pregunta 1.").exists)
+        let earlier = element("chat-earlier")
+        for _ in 0..<25 where !earlier.isHittable { app.swipeDown(velocity: .fast) }
+        earlier.tap()
+        XCTAssertTrue(text("Pregunta 1.").waitForExistence(timeout: 5))
+        shot("29-mensajes-anteriores")
     }
 
     func testHomeLightAndDark() {

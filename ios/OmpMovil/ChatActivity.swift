@@ -86,7 +86,7 @@ struct TurnClock: View {
 
 /// Fila de estado al final del chat mientras el agente trabaja (puntos + «N s · pensando…» / «N s · pensó durante M s»).
 /// Con `.tool` no pinta nada propio: la fila de la herramienta en marcha ya lleva sus puntos y el contador del turno
-/// (queda un elemento transparente sin alto para conservar `chat-working`).
+/// (queda su hueco, transparente: si apareciera y desapareciera en cada paso, todo el chat subiría y bajaría).
 struct StatusLine: View {
     let activity: TurnActivity
     let start: Date?
@@ -134,7 +134,7 @@ struct StatusLine: View {
     var body: some View {
         Group {
             if case .tool = activity {
-                Color.clear.frame(height: 0)
+                Color.clear.frame(height: 44)
             } else {
                 HStack(spacing: 12) {
                     ThinkingDots(color: tint).frame(width: 24, height: 24)

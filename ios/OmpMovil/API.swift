@@ -111,6 +111,7 @@ struct API {
         var url = base.appendingPathComponent(path)
         if !query.isEmpty, var c = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             c.queryItems = query
+            c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")  // si no, la pasarela lee un espacio
             url = c.url ?? url
         }
         var r = URLRequest(url: url, timeoutInterval: timeout)
@@ -167,6 +168,11 @@ struct API {
     /// Últimos mensajes guardados en el fichero de la sesión, sin arrancar nada: vista previa al abrir.
     func entries(_ id: String) async throws -> [JSON] {
         JSON.parse(try await send("api/sessions/\(id)/entries", timeout: 15))?["entries"]?.arrayValue ?? []
+    }
+
+    /// Imagen del servidor citada en una respuesta; la ruta puede ser relativa a la carpeta de la conversación.
+    func image(_ id: String, path: String) async throws -> Data {
+        try await send("api/sessions/\(id)/image", timeout: 30, query: [URLQueryItem(name: "path", value: path)])
     }
 
     /// Flujo SSE de frames RPC. Termina cuando se corta la conexión.

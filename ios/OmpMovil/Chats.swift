@@ -425,7 +425,7 @@ struct ChatsDrawer: View {
                 .font(.claude(.body).weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .foregroundStyle(Color.omp.sobreAcento)
-                .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
+                .contentShape(Capsule()).glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .disabled(retrying)
@@ -435,6 +435,7 @@ struct ChatsDrawer: View {
                 Text("Ajustes del servidor").font(.claude(.body).weight(.semibold))
                     .foregroundStyle(Color.omp.texto)
                     .frame(maxWidth: .infinity, minHeight: 52)
+                    .contentShape(Capsule())
                     .glassEffect(.regular.interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
@@ -681,7 +682,7 @@ struct ProjectsView: View {
                     .foregroundStyle(Color.omp.sobreAcento)
                     .padding(.horizontal, 24)
                     .frame(minHeight: 48)
-                    .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
+                    .contentShape(Capsule()).glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .padding(.top, 4)
@@ -715,7 +716,7 @@ struct ProjectsView: View {
                 .foregroundStyle(Color.omp.sobreAcento)
                 .padding(.horizontal, 24)
                 .frame(minHeight: 48)
-                .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
+                .contentShape(Capsule()).glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
             .disabled(retrying)
@@ -922,7 +923,7 @@ struct NewSessionView: View {
                     .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .foregroundStyle(Color.omp.sobreAcento)
-                    .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
+                    .contentShape(Capsule()).glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
                 }
                 .buttonStyle(.plain)
                 .disabled(creating || trimmed.isEmpty)

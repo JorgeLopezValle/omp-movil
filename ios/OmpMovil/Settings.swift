@@ -149,6 +149,7 @@ struct SettingsView: View {
                     .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .foregroundStyle(Color.omp.sobreAcento)
+                    .contentShape(Capsule())
                     .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)

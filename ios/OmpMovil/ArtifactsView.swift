@@ -212,6 +212,7 @@ struct ArtifactsView: View {
                 .font(.claude(.body).weight(.semibold))
                 .foregroundStyle(Color.omp.sobreAcento)
                 .frame(maxWidth: .infinity, minHeight: 52)
+                .contentShape(Capsule())
                 .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
             }
             .buttonStyle(.plain)
@@ -500,6 +501,7 @@ struct ArtifactDetailView: View {
             .foregroundStyle(Color.omp.texto)
             .padding(.horizontal, 20)
             .frame(minHeight: 48)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .glassEffect(.ompButton, in: .capsule)

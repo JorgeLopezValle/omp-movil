@@ -579,6 +579,8 @@ struct NewLiveSessionView: View {
                     .font(.claude(.body).weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 52)
                     .foregroundStyle(Color.omp.sobreAcento)
+                    // Sin esto solo respondía la palabra «Iniciar», no el resto del botón.
+                    .contentShape(Capsule())
                     .glassEffect(.regular.tint(Color.omp.acento).interactive(), in: .capsule)
                 }
                 .buttonStyle(.plain)

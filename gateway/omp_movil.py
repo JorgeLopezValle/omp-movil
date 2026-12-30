@@ -6,6 +6,7 @@ API (todas con `Authorization: Bearer <token>` salvo /app.ipa):
   POST /api/sessions {"cwd": "..."}  conversación nueva -> {"id": ...}
   GET  /api/sessions/<id>/events     SSE con los frames RPC de omp (chunks ya unidos)
   POST /api/sessions/<id>/rpc        comando RPC -> su respuesta (extension_ui_response -> 202)
+  GET  /api/sessions/<id>/image?path= imagen del servidor citada en una respuesta (relativa a la carpeta de la conversación)
   POST /api/sessions/<id>/close      termina el proceso omp de esa conversación
   POST /api/sessions/<id>/open       la continúa en un terminal de Herdr -> {"host"} (409 si no se puede)
   GET  /api/models                   modelos de chat de omp
@@ -596,6 +597,26 @@ def artifact_content(sid, path):
     return 200, {"path": path, "content": last, "lang": _lang(path)}
 
 
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp", ".heic": "image/heic"}
+MAX_IMAGE = 20 << 20
+
+
+def session_image(sid, path):
+    """(tipo, bytes) de una imagen que una respuesta cita por ruta."""
+    sp = session_path(sid)
+    if not sp or not path or "\0" in path:
+        raise ApiError(404, "imagen no encontrada")
+    p = os.path.realpath(os.path.join(header(sp).get("cwd") or os.path.expanduser("~"), os.path.expanduser(path)))
+    kind = IMAGE_TYPES.get(os.path.splitext(p)[1].lower())
+    if not kind or not os.path.isfile(p):
+        raise ApiError(404, "imagen no encontrada")
+    if os.path.getsize(p) > MAX_IMAGE:
+        raise ApiError(413, "imagen demasiado grande")
+    with open(p, "rb") as fh:
+        return kind, fh.read()
+
+
 # ---- varias máquinas: sesiones omp vivas (collab) --------------------------------------------
 LOCK = threading.Lock()
 OWNED_FILE = os.path.expanduser(os.environ.get("OMP_MOVIL_OWNED", "~/.config/omp-movil/owned.json"))
@@ -1122,6 +1143,15 @@ class Handler(BaseHTTPRequestHandler):
             if not path:
                 return self._json(404, {"error": "sesión desconocida"})
             return self._json(200, {"entries": tail_entries(path)})
+        if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "image":
+            kind, data = session_image(parts[2], parse_qs(self.path.partition("?")[2]).get("path", [""])[0])
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if parts == ["api", "artifacts"]:
             return self._json(200, {"artifacts": list_artifacts()})
         if parts == ["api", "artifacts", "content"]:

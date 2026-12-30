@@ -109,7 +109,10 @@ struct ToolGroupView: View {
         }
     }
     private var visible: [ToolEntry] {
-        expanded || entries.count == 1 ? entries : entries.filter { isRunning($0) || $0.state?.isError == true }
+        if expanded || entries.count == 1 { return entries }
+        // en el grupo vivo la última se queda aunque acabe: quitarla y poner la siguiente hacía saltar el chat
+        let lastId = start == nil ? nil : entries.last?.id
+        return entries.filter { isRunning($0) || $0.state?.isError == true || $0.id == lastId }
     }
 
     var body: some View {
@@ -185,6 +188,12 @@ private struct ToolRow: View {
     let onOpen: () -> Void
 
     private var failed: Bool { entry.state?.isError == true }
+    /// Primeras líneas con texto del error; las vacías dejaban un hueco en el recuadro.
+    private var errorText: String {
+        guard failed, let output = entry.state?.output else { return "" }
+        return output.prefix(2000).split(whereSeparator: \.isNewline)
+            .filter { !$0.allSatisfy(\.isWhitespace) }.prefix(3).joined(separator: "\n")
+    }
     private var running: Bool { live || entry.state?.running == true }
 
     var body: some View {
@@ -218,8 +227,8 @@ private struct ToolRow: View {
             .accessibilityValue(entry.status)
             .accessibilityHint("Mostrar argumentos y salida")
             .accessibilityIdentifier("tool-\(entry.id)")
-            if failed, let output = entry.state?.output, !output.isEmpty {
-                Text(output)
+            if !errorText.isEmpty {
+                Text(errorText)
                     .font(.claudeMono(size: 12))
                     .foregroundStyle(Color.omp.error)
                     .lineLimit(3)

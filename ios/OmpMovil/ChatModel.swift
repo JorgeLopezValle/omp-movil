@@ -64,8 +64,14 @@ final class ChatModel {
     private var snapshotTotal = 0
     private var reqIds: [String: JSON] = [:]    // id del diálogo -> reqId original de Collab
     var messages: [Msg] = [] {
-        didSet { if !patching { display = Self.merged(messages) } }
+        didSet { if !patching { display = Self.merged(messages.dropFirst(windowStart)) } }
     }
+    /// Primer mensaje que se pinta: lo anterior espera a «Mostrar mensajes anteriores».
+    private var windowStart = 0
+    private var shown = 60      // mensajes del final que se pintan al cargar
+    private var rpcTail = 200   // mensajes que se piden a la pasarela
+    /// Mensajes anteriores a lo que se ve, cargados o no.
+    var earlierCount: Int { windowStart + hiddenCount }
     /// Mensajes tal como se pintan: las respuestas seguidas del asistente van en una sola burbuja.
     private(set) var display: [Msg] = []
     @ObservationIgnored private var patching = false
@@ -184,7 +190,38 @@ final class ChatModel {
         return blocks
     }
 
-    private static func merged(_ messages: [Msg]) -> [Msg] {
+    /// Sustituye la conversación y pinta su tramo final, empezando en un mensaje del usuario si hay uno cerca:
+    /// así la primera fila conserva su id al cargar más por arriba.
+    private func show(_ msgs: [Msg]) {
+        windowStart = Self.start(msgs, last: shown)
+        messages = msgs
+    }
+
+    private static func start(_ msgs: [Msg], last n: Int) -> Int {
+        let from = max(0, msgs.count - n)
+        guard from > 0 else { return 0 }
+        return msgs[max(0, from - 150)...from].lastIndex { $0.role == "user" } ?? from
+    }
+
+    func showEarlier() async {
+        shown = messages.count - windowStart + 100
+        if windowStart == 0, hiddenCount > 0, !isCollab {
+            rpcTail += 400
+            await reload()
+            return
+        }
+        windowStart = Self.start(messages, last: shown)
+        display = Self.merged(messages.dropFirst(windowStart))
+    }
+
+    /// Toma lo que ya había pintado la vista previa.
+    func adopt(_ seed: ChatModel) {
+        windowStart = seed.windowStart
+        messages = seed.messages
+        tools = seed.tools
+    }
+
+    private static func merged(_ messages: ArraySlice<Msg>) -> [Msg] {
         var result: [Msg] = []
         for message in messages {
             if message.role == "assistant", let last = result.last,
@@ -205,7 +242,7 @@ final class ChatModel {
         var msgs: [Msg] = []
         var tl: [String: ToolState] = [:]
         for e in list { ingestEntry(e, into: &msgs, tools: &tl) }
-        messages = msgs
+        show(msgs)
         dropEchoedPending()
         tools = tl
     }
@@ -315,7 +352,7 @@ final class ChatModel {
             return
         }
         do {
-            let d = try await api.rpc(sessionId, ["type": "get_messages", "tail": 200])
+            let d = try await api.rpc(sessionId, ["type": "get_messages", "tail": .number(Double(rpcTail))])
             let list = d["messages"]?.arrayValue ?? []
             var msgs: [Msg] = []
             var tl = tools.filter { $0.value.running }
@@ -324,7 +361,7 @@ final class ChatModel {
             let lastTs = msgs.last?.ts ?? 0
             msgs += messages.filter { !known.contains($0.id) && $0.ts > lastTs }  // llegados durante la carga
             hiddenCount = max(0, (d["total"]?.intValue ?? list.count) - list.count)
-            messages = msgs
+            show(msgs)
             dropEchoedPending()
             tools = tl
             await refreshState()
@@ -523,16 +560,14 @@ final class ChatModel {
         if let p = s["contextUsage"]?["percent"]?.doubleValue { contextPercent = p }
     }
 
-    /// Rehace la conversación con las entries del snapshot; como en RPC, solo se pintan las últimas 200.
+    /// Rehace la conversación con las entries del snapshot.
     private func rebuild() {
         var msgs: [Msg] = []
         var tl: [String: ToolState] = [:]
         for e in snapshot { ingestEntry(e, into: &msgs, tools: &tl) }
         snapshot = []
         liveKeys = [:]
-        hiddenCount = max(0, msgs.count - 200)
-        if hiddenCount > 0 { msgs.removeFirst(hiddenCount) }
-        messages = msgs
+        show(msgs)
         dropEchoedPending()
         tools = tl
         connected = true
@@ -655,12 +690,12 @@ final class ChatModel {
 
     /// Rehace solo la fila de `display` que contiene `messages[i]` si es la última; si no, la recalcula entera.
     private func patchDisplay(_ i: Int) {
-        guard i == messages.count - 1, let last = display.last else { display = Self.merged(messages); return }
+        guard i == messages.count - 1, let last = display.last else { display = Self.merged(messages.dropFirst(windowStart)); return }
         var start = i
-        while start > 0, messages[start].role == "assistant", messages[start - 1].role == "assistant", messages[start - 1].error == nil {
+        while start > windowStart, messages[start].role == "assistant", messages[start - 1].role == "assistant", messages[start - 1].error == nil {
             start -= 1
         }
-        guard last.id == messages[start].id else { display = Self.merged(messages); return }
+        guard last.id == messages[start].id else { display = Self.merged(messages.dropFirst(windowStart)); return }
         var row = messages[start]
         if start < i {
             for j in (start + 1)...i {

@@ -32,10 +32,7 @@ struct ChatScreen: View {
     }
 
     private static func seeded(_ m: ChatModel, from seed: ChatModel?) -> ChatModel {
-        if let seed {
-            m.messages = seed.messages
-            m.tools = seed.tools
-        }
+        if let seed { m.adopt(seed) }
         return m
     }
 
@@ -60,6 +57,7 @@ struct ChatScreen: View {
 
     var body: some View {
         MessagesList(model: model)
+        .environment(\.chatFiles, ChatFiles(api: model.api, sessionId: model.sessionId))
         .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -102,6 +100,7 @@ struct ChatScreen: View {
         .task { if !store.artifactsLoaded { await store.refreshArtifacts() } }
         .onAppear {
             if !closing { model.start() }
+            if input.isEmpty { input = UserDefaults.standard.string(forKey: draftKey) ?? "" }
             // la burbuja del borrador sale desde el primer fotograma, sin esperar a la conexión
             if !draftShown, !draftSent, let d = initialDraft, !d.isEmpty {
                 draftShown = true
@@ -109,6 +108,7 @@ struct ChatScreen: View {
             }
         }
         .onDisappear {
+            saveDraft()
             // un artefacto o una pantalla encima no cierra la conversación; salir de la pila sí
             guard !stillOpen else { return }
             model.stop()
@@ -116,7 +116,7 @@ struct ChatScreen: View {
         }
         .onChange(of: phase) { _, new in
             // iOS corta el SSE en segundo plano: se vuelve a abrir al volver. Bajar el Centro de Control no lo toca.
-            if new == .background { model.stop() }
+            if new == .background { saveDraft(); model.stop() }
             else if new == .active && !closing && !model.connected { model.stop(); model.start() }
         }
         .onChange(of: model.connected) { old, new in
@@ -352,6 +352,13 @@ struct ChatScreen: View {
 
     // MARK: acciones
 
+    private var draftKey: String { "draft.\(model.sessionId)" }
+
+    /// Lo escrito sin enviar sigue ahí al volver a la conversación.
+    private func saveDraft() {
+        UserDefaults.standard.set(input.isEmpty ? nil : input, forKey: draftKey)
+    }
+
     private func closeSession() async {
         guard !closing else { return }
         closing = true
@@ -370,6 +377,7 @@ struct ChatScreen: View {
         let text = input, imgs = images
         input = ""
         images = []
+        saveDraft()
         sendCount += 1
         Task {
             // si no salió, el mensaje y las fotos vuelven al compositor (sin pisar lo que se haya escrito mientras)
@@ -412,8 +420,15 @@ struct UIRequest: Identifiable {
 private struct MessagesList: View {
     let model: ChatModel
     @State private var atBottom = true
-    @State private var scrolling = false
+    @State private var phase = ScrollPhase.idle
+    @State private var loadingEarlier = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Metrics: Equatable {
+        var height: CGFloat
+        var viewport: CGFloat
+        var distance: CGFloat
+    }
 
     /// Entra el eco optimista: sube desde el compositor (el primero de la conversación, desde más abajo) y,
     /// al llegar el real, se va sin transición para no duplicarse. Con Reduce Motion, solo opacidad.
@@ -431,15 +446,26 @@ private struct MessagesList: View {
         let items = model.display
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 22) {
-                    if model.hiddenCount > 0 {
-                        Label("\(model.hiddenCount) mensajes anteriores no se muestran", systemImage: "arrow.up")
-                            .font(.claude(size: 13))
+                // Sin Lazy: estimaba la altura de respuestas larguísimas y la vista saltaba al corregirla.
+                // El modelo solo pinta el tramo final de la conversación.
+                VStack(alignment: .leading, spacing: 22) {
+                    if model.earlierCount > 0 {
+                        Button { showEarlier(proxy, from: items.first?.id) } label: {
+                            HStack(spacing: 6) {
+                                if loadingEarlier { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up") }
+                                Text("Mostrar mensajes anteriores")
+                            }
+                            .font(.claude(size: 14, weight: .medium))
                             .foregroundStyle(Color.omp.texto2)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 36)
                             .background(Color.omp.superficie, in: Capsule())
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(loadingEarlier)
+                        .accessibilityIdentifier("chat-earlier")
                     }
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, m in
                         if !m.isBlank {
@@ -468,14 +494,23 @@ private struct MessagesList: View {
                 .animation(pendingAnimation, value: model.pending.count)
             }
             .defaultScrollAnchor(.bottom)
+            // Una conversación corta empieza arriba y crece hacia abajo; pegada al final, cada línea la empujaba.
+            .defaultScrollAnchor(.top, for: .alignment)
             .scrollEdgeEffectStyle(.soft, for: .top)
             .scrollDismissesKeyboard(.interactively)
-            .onScrollPhaseChange { _, new in scrolling = new != .idle }
-            .onScrollGeometryChange(for: CGFloat.self) { g in
-                g.contentSize.height - g.visibleRect.maxY
-            } action: { _, distance in
-                // solo el dedo saca de «seguir el final»; el contenido que crece no
-                if distance < 80 { atBottom = true } else if scrolling { atBottom = false }
+            .onScrollPhaseChange { _, new in phase = new }
+            .onScrollGeometryChange(for: Metrics.self) { g in
+                Metrics(height: g.contentSize.height, viewport: g.containerSize.height - g.contentInsets.bottom,
+                        distance: g.contentSize.height - g.visibleRect.maxY)
+            } action: { old, new in
+                // solo el dedo saca de «seguir el final»; el contenido que crece y las animaciones propias no
+                let byHand = phase == .tracking || phase == .interacting || phase == .decelerating
+                if new.distance < 80 { atBottom = true } else if byHand { atBottom = false }
+                guard atBottom, phase == .idle else { return }
+                // crece la respuesta (texto o herramientas), o la barra de abajo o el teclado tapan el final
+                if new.viewport != old.viewport || (model.busy && new.height != old.height) {
+                    proxy.scrollTo("fondo", anchor: .bottom)
+                }
             }
             .overlay {
                 if model.messages.isEmpty && !model.connected && model.failure == nil {
@@ -483,33 +518,35 @@ private struct MessagesList: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if !atBottom {
-                    Button {
-                        atBottom = true
-                        withAnimation(.snappy) { proxy.scrollTo("fondo", anchor: .bottom) }
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color.omp.texto)
-                            .frame(width: 40, height: 40)
-                            .glassEffect(.regular.interactive(), in: .circle)
-                            .contentShape(Circle())
+                ZStack {
+                    if !atBottom {
+                        Button {
+                            atBottom = true
+                            withAnimation(.snappy) { proxy.scrollTo("fondo", anchor: .bottom) }
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Color.omp.texto)
+                                .frame(width: 40, height: 40)
+                                .glassEffect(.regular.interactive(), in: .circle)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 10)
+                        .transition(.scale.combined(with: .opacity))
+                        .accessibilityLabel("Ir al final")
+                        .accessibilityIdentifier("chat-scroll-bottom")
                     }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 16)
-                    .padding(.bottom, 10)
-                    .transition(.scale.combined(with: .opacity))
-                    .accessibilityLabel("Ir al final")
-                    .accessibilityIdentifier("chat-scroll-bottom")
                 }
+                .animation(.snappy, value: atBottom)
             }
-            .animation(.snappy, value: atBottom)
             .onAppear { settle(proxy) }
-            .onChange(of: model.messages.count) {
-                // un mensaje propio recién enviado lleva siempre al final
-                if atBottom || model.messages.last?.role == "user" {
+            .onChange(of: model.messages.count) { old, new in
+                // un mensaje propio recién enviado lleva siempre al final; cargar el historial no se anima
+                if atBottom || (new == old + 1 && model.messages.last?.role == "user") {
                     atBottom = true
-                    settle(proxy, animated: true)
+                    settle(proxy, animated: old > 0 && new - old <= 2)
                 }
             }
             .onChange(of: model.pending.count) {
@@ -518,15 +555,27 @@ private struct MessagesList: View {
                 atBottom = true
                 settle(proxy, animated: true)
             }
-            .onChange(of: model.messages.last?.blocks.last?.text.utf8.count) {
-                if atBottom { proxy.scrollTo("fondo", anchor: .bottom) }
-            }
             .onChange(of: model.busy) { if atBottom { settle(proxy) } }
         }
     }
 
-    /// La LazyVStack estima alturas y, al medir el Markdown, el contenido encoge: un único scrollTo
-    /// se quedaba pasado del final y abría con un hueco vacío bajo el último mensaje. Se repite tras medir.
+    /// Añade el tramo anterior por arriba y deja a la vista el mensaje que se estaba leyendo.
+    private func showEarlier(_ proxy: ScrollViewProxy, from id: String?) {
+        guard !loadingEarlier else { return }
+        loadingEarlier = true
+        atBottom = false
+        Task {
+            await model.showEarlier()
+            loadingEarlier = false
+            guard let id else { return }
+            proxy.scrollTo(id, anchor: .top)
+            try? await Task.sleep(for: .milliseconds(60))
+            proxy.scrollTo(id, anchor: .top)
+        }
+    }
+
+    /// Al medir el Markdown y las imágenes la altura aún cambia: un único scrollTo podía quedarse
+    /// pasado del final o corto. Se repite tras medir.
     private func settle(_ proxy: ScrollViewProxy, animated: Bool = false) {
         // con animación, las correcciones esperan a que termine para no cortarla
         if animated && !reduceMotion {
@@ -618,7 +667,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Sin los signos de Markdown, que el sintetizador leería uno a uno.
     private static func spoken(_ text: String) -> String {
-        text.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+        text.replacingOccurrences(of: #"(?m)^\s*(:{3,}\s*[a-z]*|<img .*>\s*$)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"(?m)^\s{0,3}(#{1,6}|>|[-*+])\s+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"[*`]+"#, with: "", options: .regularExpression)
     }
@@ -735,7 +785,7 @@ struct MessageView: View, Equatable {
                             let block = msg.blocks[index]
                             return ToolEntry(id: block.toolId ?? "\(msg.id)-\(index)", block: block,
                                              state: block.toolId.flatMap { tools[$0] })
-                        }, start: start)
+                        }, start: run.upperBound == msg.blocks.count ? start : nil)
                     } else {
                         BlockView(block: msg.blocks[run.lowerBound], tool: nil,
                                   streaming: streaming && run.lowerBound == msg.blocks.count - 1).equatable()
@@ -787,7 +837,8 @@ struct BlockView: View, Equatable {
         let cut = s.range(of: "\n\n", options: .backwards)
         let head = cut.map { String(s[..<$0.lowerBound]) } ?? ""
         let tail = cut.map { String(s[$0.upperBound...]) } ?? s
-        guard !tail.isEmpty, !tail.contains("```"), !tail.contains("~~~"),
+        // con un bloque `:::` por medio el último párrafo puede ir dentro de él: se pinta entero
+        guard !tail.isEmpty, !s.contains(":::"), !tail.contains("<img"), !tail.contains("```"), !tail.contains("~~~"),
               head.components(separatedBy: "```").count % 2 == 1 else { return nil }
         for line in tail.split(separator: "\n", omittingEmptySubsequences: true) {
             guard let first = line.first, !first.isWhitespace, !"-*+>|#".contains(first) else { return nil }
@@ -801,16 +852,12 @@ struct BlockView: View, Equatable {
         case .text:
             if streaming, !reduceMotion, let (head, tail) = Self.splitTail(block.text) {
                 VStack(alignment: .leading, spacing: 16) {  // el margen entre párrafos del tema
-                    if !head.isEmpty {
-                        Markdown(head).markdownTheme(.omp).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    if !head.isEmpty { RichText(head) }
                     FadingParagraph(text: tail)
                         .id(head.count)  // párrafo nuevo: el fundido empieza de cero
                 }
             } else {
-                Markdown(block.text).markdownTheme(.omp).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                RichText(block.text)
             }
         case .thinking:
             if !block.text.isEmpty {
