@@ -40,6 +40,11 @@ jobs:
           echo "Simulador: $DEVICE"
           # Arrancado en frío, el primer lanzamiento de la app agotaba el tiempo de XCUITest.
           xcrun simctl bootstatus "$DEVICE" -b
+          # Recién arrancado indexa y descarga con carga >300: las pruebas agotaban sus tiempos.
+          for _ in $(seq 40); do
+            LOAD=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+            echo "carga $LOAD"; [ "$LOAD" -lt 15 ] && break; sleep 15
+          done
           xcodebuild -project OmpMovil.xcodeproj -scheme OmpMovil -configuration Debug \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath smoke-build \
             -resultBundlePath Smoke.xcresult -parallel-testing-enabled NO \

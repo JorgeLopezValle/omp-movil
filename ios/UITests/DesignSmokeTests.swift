@@ -335,9 +335,9 @@ final class DesignSmokeTests: XCTestCase {
         element("chat-send").tap()
         for kind in ["mermaid", "svg"] {
             let diagram = element("rich-diagram-\(kind)")
-            XCTAssertTrue(diagram.waitForExistence(timeout: 10))
+            XCTAssertTrue(diagram.waitForExistence(timeout: 30))
             expectation(for: NSPredicate(format: "value == 'Listo'"), evaluatedWith: diagram)
-            waitForExpectations(timeout: 30)
+            waitForExpectations(timeout: 120)
         }
         Thread.sleep(forTimeInterval: 1)
         shot("30-diagramas")
@@ -346,7 +346,7 @@ final class DesignSmokeTests: XCTestCase {
         let full = element("diagram-full")
         XCTAssertTrue(full.waitForExistence(timeout: 5))
         expectation(for: NSPredicate(format: "value == 'Listo'"), evaluatedWith: full)
-        waitForExpectations(timeout: 15)
+        waitForExpectations(timeout: 60)
         Thread.sleep(forTimeInterval: 1)
         shot("31-diagrama-completo")
         element("diagram-close").tap()
