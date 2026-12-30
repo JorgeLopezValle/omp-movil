@@ -8,24 +8,34 @@ struct DiagramView: View {
     let source: String
     @Environment(\.colorScheme) private var scheme
     @Environment(\.chatMediaLoaded) private var mediaLoaded
-    @State private var size: CGSize?
+    @State private var last: DrawnDiagram?
     @State private var failed = false
     @State private var showFull = false
     @State private var fullReady = false
 
-    private var shown: CGSize? { size ?? DrawnDiagram.cached(source, dark: scheme == .dark)?.size }
+    private var drawn: DrawnDiagram? {
+        let dark = scheme == .dark
+        if let last, last.source == source, last.dark == dark { return last }
+        return DrawnDiagram.cached(source, dark: dark)
+    }
 
     var body: some View {
+        let drawn = drawn
         if failed {
             Markdown("```\(kind)\n\(source)\n```").markdownTheme(.omp)
         } else {
             Button { showFull = true } label: {
-                web(zoom: false)
-                    .allowsHitTesting(false)
-                    .aspectRatio(shown.map { $0.width / $0.height } ?? 1.6, contentMode: .fit)
-                    .frame(maxWidth: shown?.width ?? .infinity, maxHeight: 800)
-                    .opacity(size == nil ? 0 : 1)
-                    .overlay { if size == nil { ProgressView() } }
+                Group {
+                    if let image = drawn?.image {
+                        Image(uiImage: image).resizable()
+                    } else {
+                        web(zoom: false).allowsHitTesting(false)
+                    }
+                }
+                    .aspectRatio(drawn.map { $0.size.width / $0.size.height } ?? 1.6, contentMode: .fit)
+                    .frame(maxWidth: drawn?.size.width ?? .infinity, maxHeight: 800)
+                    .opacity(drawn == nil ? 0 : 1)
+                    .overlay { if drawn == nil { ProgressView() } }
                     .padding(12)
                     .frame(maxWidth: .infinity)
                     .claudeCard(radius: 14)
@@ -35,7 +45,7 @@ struct DiagramView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("Diagrama")
-            .accessibilityValue(size == nil ? "Dibujando" : "Listo")
+            .accessibilityValue(drawn == nil ? "Dibujando" : "Listo")
             .accessibilityHint("Ver a pantalla completa")
             .accessibilityIdentifier("rich-diagram-\(kind)")
             .fullScreenCover(isPresented: $showFull) {
@@ -69,7 +79,7 @@ struct DiagramView: View {
         DiagramWebView(kind: kind, source: source, dark: scheme == .dark, zoom: zoom) { result in
             guard !zoom else { fullReady = result != nil; return }
             if let result {
-                size = result
+                last = result
             } else {
                 failed = true
             }
@@ -78,22 +88,28 @@ struct DiagramView: View {
     }
 }
 
-/// Diagrama ya dibujado. Cargar Mermaid es lo lento: la pantalla completa y las vistas que se vuelven a crear
-/// reutilizan el SVG, y el hueco sale con su alto desde el principio.
+/// Diagrama ya dibujado. En el chat queda como imagen, sin un navegador vivo por cada uno; la pantalla completa
+/// reutiliza el SVG, porque cargar Mermaid es lo lento.
 @MainActor private final class DrawnDiagram {
+    let source: String
+    let dark: Bool
     let svg: String
     let size: CGSize
+    let image: UIImage?
 
-    init(svg: String, size: CGSize) {
+    init(source: String, dark: Bool, svg: String, size: CGSize, image: UIImage? = nil) {
+        self.source = source
+        self.dark = dark
         self.svg = svg
         self.size = size
+        self.image = image
     }
 
     private static let cache = NSCache<NSString, DrawnDiagram>()
     private static func key(_ source: String, _ dark: Bool) -> NSString { "\(dark)|\(source)" as NSString }
 
     static func cached(_ source: String, dark: Bool) -> DrawnDiagram? { cache.object(forKey: key(source, dark)) }
-    static func store(_ drawn: DrawnDiagram, for source: String, dark: Bool) { cache.setObject(drawn, forKey: key(source, dark)) }
+    func store() { Self.cache.setObject(self, forKey: Self.key(source, dark)) }
 }
 
 private struct DiagramWebView: UIViewRepresentable {
@@ -101,7 +117,7 @@ private struct DiagramWebView: UIViewRepresentable {
     let source: String
     let dark: Bool
     let zoom: Bool
-    let onResult: (CGSize?) -> Void
+    let onResult: (DrawnDiagram?) -> Void
 
     private static func resource(_ name: String) -> String {
         Bundle.main.url(forResource: name, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
@@ -120,6 +136,7 @@ private struct DiagramWebView: UIViewRepresentable {
         view.scrollView.backgroundColor = .clear
         view.scrollView.isScrollEnabled = zoom
         view.isUserInteractionEnabled = zoom
+        view.accessibilityElementsHidden = true  // ya lo describe la vista que lo contiene
         view.navigationDelegate = context.coordinator
         return view
     }
@@ -127,6 +144,7 @@ private struct DiagramWebView: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {
         let c = context.coordinator
         c.onResult = onResult
+        c.zoom = zoom
         guard c.source != source || c.dark != dark else { return }
         c.source = source
         c.dark = dark
@@ -155,7 +173,8 @@ private struct DiagramWebView: UIViewRepresentable {
         var input = (kind: "", source: "")
         var source: String?
         var dark = false
-        var onResult: (CGSize?) -> Void = { _ in }
+        var zoom = false
+        var onResult: (DrawnDiagram?) -> Void = { _ in }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard let wanted = source else { return }
@@ -167,9 +186,20 @@ private struct DiagramWebView: UIViewRepresentable {
                 guard wanted == source, theme == dark else { return }  // llegó otro diagrama o cambió el tema mientras tanto
                 if let d = result as? [String: Any], let w = d["width"] as? Double, let h = d["height"] as? Double, w > 0, h > 0,
                    let svg = d["svg"] as? String {
-                    let drawn = DrawnDiagram(svg: svg, size: CGSize(width: w, height: h))
-                    DrawnDiagram.store(drawn, for: wanted, dark: theme)
-                    onResult(drawn.size)
+                    let drawn = DrawnDiagram(source: wanted, dark: theme, svg: svg, size: CGSize(width: w, height: h))
+                    if DrawnDiagram.cached(wanted, dark: theme)?.image == nil { drawn.store() }
+                    onResult(drawn)
+                    guard !zoom else { return }
+                    // la vista toma antes su tamaño definitivo; si no se puede capturar, se queda el navegador
+                    try? await Task.sleep(for: .milliseconds(250))
+                    let config = WKSnapshotConfiguration()
+                    config.afterScreenUpdates = true
+                    guard webView.window != nil, webView.bounds.width > 1,
+                          let image = try? await webView.takeSnapshot(configuration: config),
+                          wanted == source, theme == dark else { return }
+                    let still = DrawnDiagram(source: wanted, dark: theme, svg: svg, size: drawn.size, image: image)
+                    still.store()
+                    onResult(still)
                 } else {
                     onResult(nil)
                 }

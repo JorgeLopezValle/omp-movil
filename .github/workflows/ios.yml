@@ -3,6 +3,10 @@ on:
   push:
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Una sola prueba (p. ej. testDiagramsAreDrawn), sin generar la IPA"
+        default: ""
 
 jobs:
   build:
@@ -15,6 +19,8 @@ jobs:
         run: brew install xcodegen && cd ios && xcodegen
       - name: Comprobar interfaz en iPhone simulado
         working-directory: ios
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           python3 -m venv smoke-venv
           smoke-venv/bin/pip install --quiet websockets cryptography
@@ -36,7 +42,8 @@ jobs:
           xcrun simctl bootstatus "$DEVICE" -b
           xcodebuild -project OmpMovil.xcodeproj -scheme OmpMovil -configuration Debug \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath smoke-build \
-            -resultBundlePath Smoke.xcresult -parallel-testing-enabled NO test
+            -resultBundlePath Smoke.xcresult -parallel-testing-enabled NO \
+            ${ONLY:+"-only-testing:OmpMovilUITests/DesignSmokeTests/$ONLY"} test
       - name: Exportar capturas
         if: always()
         working-directory: ios
@@ -50,18 +57,21 @@ jobs:
           name: Pantallas-iOS
           path: ios/screenshots
       - name: Compilar sin firmar
+        if: ${{ !inputs.only }}
         working-directory: ios
         run: |
           xcodebuild -project OmpMovil.xcodeproj -scheme OmpMovil -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
       - name: Empaquetar IPA
+        if: ${{ !inputs.only }}
         working-directory: ios
         run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/OmpMovil.app Payload/
           zip -qr OmpMovil.ipa Payload
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.only }}
         with:
           name: OmpMovil
           path: ios/OmpMovil.ipa
