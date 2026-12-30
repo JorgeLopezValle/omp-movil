@@ -343,8 +343,11 @@ final class DesignSmokeTests: XCTestCase {
         shot("30-diagramas")
         // El último mensaje queda al final, a la vista: un deslizamiento lo dejaría atrás.
         element("rich-diagram-mermaid").tap()
-        XCTAssertTrue(element("diagram-close").waitForExistence(timeout: 5))
-        Thread.sleep(forTimeInterval: 3)
+        let full = element("diagram-full")
+        XCTAssertTrue(full.waitForExistence(timeout: 5))
+        expectation(for: NSPredicate(format: "value == 'Listo'"), evaluatedWith: full)
+        waitForExpectations(timeout: 15)
+        Thread.sleep(forTimeInterval: 1)
         shot("31-diagrama-completo")
         element("diagram-close").tap()
         XCTAssertTrue(element("diagram-close").waitForNonExistence(timeout: 5))

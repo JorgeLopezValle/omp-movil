@@ -11,11 +11,9 @@ struct DiagramView: View {
     @State private var size: CGSize?
     @State private var failed = false
     @State private var showFull = false
+    @State private var fullReady = false
 
-    /// Tamaños ya medidos: al volver a crear la vista el hueco sale bien desde el principio y el chat no salta.
-    @MainActor private static var sizes: [String: CGSize] = [:]
-
-    private var shown: CGSize? { size ?? Self.sizes[source] }
+    private var shown: CGSize? { size ?? DrawnDiagram.cached(source, dark: scheme == .dark)?.size }
 
     var body: some View {
         if failed {
@@ -43,6 +41,12 @@ struct DiagramView: View {
             .fullScreenCover(isPresented: $showFull) {
                 NavigationStack {
                     web(zoom: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Diagrama ampliado")
+                        .accessibilityValue(fullReady ? "Listo" : "Dibujando")
+                        .accessibilityIdentifier("diagram-full")
+                        .overlay { if !fullReady { ProgressView() } }
+                        .onDisappear { fullReady = false }
                         .padding(12)
                         .navigationTitle("Diagrama")
                         .navigationBarTitleDisplayMode(.inline)
@@ -63,9 +67,8 @@ struct DiagramView: View {
 
     private func web(zoom: Bool) -> some View {
         DiagramWebView(kind: kind, source: source, dark: scheme == .dark, zoom: zoom) { result in
-            guard !zoom else { return }
+            guard !zoom else { fullReady = result != nil; return }
             if let result {
-                Self.sizes[source] = result
                 size = result
             } else {
                 failed = true
@@ -73,6 +76,24 @@ struct DiagramView: View {
             mediaLoaded()
         }
     }
+}
+
+/// Diagrama ya dibujado. Cargar Mermaid es lo lento: la pantalla completa y las vistas que se vuelven a crear
+/// reutilizan el SVG, y el hueco sale con su alto desde el principio.
+@MainActor private final class DrawnDiagram {
+    let svg: String
+    let size: CGSize
+
+    init(svg: String, size: CGSize) {
+        self.svg = svg
+        self.size = size
+    }
+
+    private static let cache = NSCache<NSString, DrawnDiagram>()
+    private static func key(_ source: String, _ dark: Bool) -> NSString { "\(dark)|\(source)" as NSString }
+
+    static func cached(_ source: String, dark: Bool) -> DrawnDiagram? { cache.object(forKey: key(source, dark)) }
+    static func store(_ drawn: DrawnDiagram, for source: String, dark: Bool) { cache.setObject(drawn, forKey: key(source, dark)) }
 }
 
 private struct DiagramWebView: UIViewRepresentable {
@@ -93,10 +114,6 @@ private struct DiagramWebView: UIViewRepresentable {
         // Solo corre el código de la app; el que venga dentro de un SVG no se ejecuta.
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.websiteDataStore = .nonPersistent()
-        for name in kind == "mermaid" ? ["mermaid.min", "diagram"] : ["diagram"] {
-            config.userContentController.addUserScript(
-                WKUserScript(source: Self.resource(name), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        }
         let view = WKWebView(frame: .zero, configuration: config)
         view.isOpaque = false
         view.backgroundColor = .clear
@@ -111,9 +128,18 @@ private struct DiagramWebView: UIViewRepresentable {
         let c = context.coordinator
         c.onResult = onResult
         guard c.source != source || c.dark != dark else { return }
-        c.kind = kind
         c.source = source
         c.dark = dark
+        if let drawn = DrawnDiagram.cached(source, dark: dark) {
+            c.input = (kind: "svg", source: drawn.svg)
+        } else {
+            c.input = (kind: kind, source: source)
+        }
+        let scripts = view.configuration.userContentController
+        scripts.removeAllUserScripts()
+        for name in c.input.kind == "mermaid" ? ["mermaid.min", "diagram"] : ["diagram"] {
+            scripts.addUserScript(WKUserScript(source: Self.resource(name), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
         // Sin red: ni imágenes, ni fuentes, ni marcos de fuera.
         view.loadHTMLString("""
         <!doctype html><html><head><meta charset="utf-8">
@@ -125,20 +151,25 @@ private struct DiagramWebView: UIViewRepresentable {
     }
 
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
-        var kind = ""
+        /// Lo que se dibuja: el código original o el SVG guardado.
+        var input = (kind: "", source: "")
         var source: String?
         var dark = false
         var onResult: (CGSize?) -> Void = { _ in }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            let drawn = source ?? ""
-            let args: [String: Any] = ["kind": kind, "source": drawn, "colors": colors]
+            guard let wanted = source else { return }
+            let theme = dark
+            let args: [String: Any] = ["kind": input.kind, "source": input.source, "colors": colors]
             Task {
                 let result = try? await webView.callAsyncJavaScript("return await drawDiagram(kind, source, colors)",
                                                                    arguments: args, in: nil, contentWorld: .page)
-                guard drawn == source else { return }  // llegó otro diagrama mientras tanto
-                if let d = result as? [String: Any], let w = d["width"] as? Double, let h = d["height"] as? Double, w > 0, h > 0 {
-                    onResult(CGSize(width: w, height: h))
+                guard wanted == source, theme == dark else { return }  // llegó otro diagrama o cambió el tema mientras tanto
+                if let d = result as? [String: Any], let w = d["width"] as? Double, let h = d["height"] as? Double, w > 0, h > 0,
+                   let svg = d["svg"] as? String {
+                    let drawn = DrawnDiagram(svg: svg, size: CGSize(width: w, height: h))
+                    DrawnDiagram.store(drawn, for: wanted, dark: theme)
+                    onResult(drawn.size)
                 } else {
                     onResult(nil)
                 }

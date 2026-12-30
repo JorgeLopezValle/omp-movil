@@ -1,4 +1,4 @@
-// Dibuja un diagrama en #d y devuelve su tamaño natural. Lo llama DiagramWebView; `mermaid` viene de mermaid.min.js.
+// Dibuja un diagrama en #d y devuelve su tamaño natural y el SVG resultante. Lo llama DiagramWebView; `mermaid` viene de mermaid.min.js.
 async function drawDiagram(kind, source, colors) {
   const box = document.getElementById('d');
   for (const [name, value] of Object.entries(colors)) document.documentElement.style.setProperty('--' + name, value);
@@ -24,9 +24,9 @@ async function drawDiagram(kind, source, colors) {
     svg.setAttribute('viewBox', `0 0 ${r.width} ${r.height}`);
     size = r;
   }
-  const result = { width: size.width, height: size.height };
+  const { width, height } = size;
   svg.removeAttribute('width');
   svg.removeAttribute('height');
   svg.style.cssText += ';width:100%;height:100%;max-width:none;display:block';
-  return result;
+  return { width, height, svg: box.innerHTML };
 }
